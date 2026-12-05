@@ -116,6 +116,8 @@ every version up to and including 8.0.1. As of 2026-12-05 this risk is **accepte
   `pipeline(res.body, tar.extract({ … }))` fails with `ERR_MISSING_ARGS`, so `quint verify` cannot
   unpack Apalache. With 7.5.24 the same command succeeds. No Quint release up to 0.35.0 moves past
   `tar` ^7.5.13.
+* **Upstream:** [quint-co/quint#2110](https://github.com/quint-co/quint/issues/2110) tracks the
+  upgrade to `tar` 8 and the change to the extraction call.
 * **Revisit** when a Quint release supports `tar` ≥ 8.0.2 (bump the pin and drop this note), or
   before any `quint verify` or Apalache work in CI. In that case, pre-install and hash-verify
   Apalache the same way as the evaluator, so `tar` never handles a downloaded archive.
