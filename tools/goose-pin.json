@@ -1,0 +1,6 @@
+{
+  "repository": "https://github.com/aardappel/goose.git",
+  "revision": "9412b80f52d833c4697cffdbbf1f4eeb5195cd41",
+  "archive_sha256": "f1597f2e63290612653b116b2ef703fa4add4c08f32180bb2d2e98b7844ba427",
+  "pin_encoding": "SHA-256 of `git archive --format=tar <revision>`, uncompressed"
+}

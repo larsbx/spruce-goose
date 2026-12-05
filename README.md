@@ -1,1 +1,50 @@
 # spruce-goose
+
+A supervised worker pool in [Goose](https://aardappel.github.io/goose/),
+checked against a [Quint](https://quint-lang.org/) model in both directions:
+
+| Direction | Mechanism | What it establishes |
+|---|---|---|
+| model → code | **MBT**: `quint run --mbt` → ITF → `build/mbt` replays each step through the real supervisor actor and queues, plus **refusal probes** | On generated paths, implementation and model agree on the state (via α) and on which events are enabled |
+| code → model | **Trace validation**: `build/system` runs real contained workers with injected crashes; the supervisor's event log replays in Quint | Each observed live run is a behavior of the model |
+| inside the code | Model invariants `partition`, `accounting` as `assert`s after every step | A violation is a clean abort on the step that causes it |
+| of the checks | **Controls**: 7 code mutants and 3 trace mutants | Every check above can fail |
+
+There is no proof layer. Goose has no Perennial/Rocq path, so the method here is testing and
+nothing in this repository proves a refinement. [docs/design.md](docs/design.md) gives the
+architecture, the α mapping, the assumptions, and what has been found so far.
+
+## Layout
+
+| Path | Contents |
+|---|---|
+| `spec/supervisor.qnt` | Model: state, guards `can*`, actions, `alpha`, invariants, vacuity witnesses |
+| `spec/supervisor_test.qnt` | Unit runs, scenario by scenario |
+| `spec/instances.qnt` | Closed instances `small` (2w×3j) and `medium` (3w×5j) |
+| `src/core.goose` | Functional core: `Sup`, `Ev`, one case function per action, `check`, `alpha` |
+| `src/shell.goose` | Actors: supervisor, monitor (link), contained worker; the probe path |
+| `src/wire.goose` | `spruce-trace-v1`, the single file format used in both directions |
+| `src/mbt.goose`, `src/system.goose` | Executable roots: the MBT harness and the live system |
+| `src/core_test.goose` | Core unit tests, mirroring `supervisor_test.qnt` |
+| `tools/spruce.py` | Bridge: build, ITF→steps, trace→Quint replay, `mbt`/`tv`/`controls` |
+| `tests/test_spruce.py` | Bridge tests (codec, ITF, replay generation) |
+
+## Run
+
+You need Python 3.11+, gcc, cmake, and Node 22+. Quint 0.33.1 is pinned in
+`spec/package-lock.json`. On first use it downloads its Rust evaluator (v0.7.1).
+
+```sh
+sh tools/build_goose.sh /abs/path/goose      # pinned compiler, hash-verified, built outside the repo
+export GOOSE=/abs/path/goose/build/goose
+
+make spec       # typecheck, 11 unit runs, bounded simulation of inv, vacuity witnesses
+make unit       # bridge tests + Goose core tests
+make mbt        # 30 seeds (small and medium instances), 3 probes per model step
+make tv         # live runs: 1w×1j … 16w×64j, poison moduli 0–4
+make controls   # every mutant must be detected
+make check      # all of the above
+```
+
+Artifacts go to `build/evidence/`: the ITF, the steps, the traces, and the generated `*_replay.qnt`.
+To rerun one failing replay, use `cd spec && npx quint test ../build/evidence/<name>_replay.qnt`.
