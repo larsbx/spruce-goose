@@ -40,11 +40,12 @@ jobs:
         if: steps.goose.outputs.cache-hit != 'true'
         run: sh tools/build_goose.sh "$(realpath -m "$GITHUB_WORKSPACE/../goose")"
 
-      - name: Quint evaluator cache
-        uses: actions/cache@v4
-        with:
-          path: ~/.quint
-          key: quint-${{ runner.os }}-${{ hashFiles('spec/package-lock.json') }}
+      - name: Install Quint
+        run: cd spec && npm ci --ignore-scripts --no-audit --no-fund
+
+      # Pinned and hash-verified; avoids Quint's unauthenticated API download.
+      - name: Install Quint evaluator
+        run: sh tools/fetch_quint_evaluator.sh
 
       - name: make check
         run: make check

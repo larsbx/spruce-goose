@@ -32,7 +32,9 @@ architecture, the α mapping, the assumptions, and what has been found so far.
 ## Run
 
 You need Python 3.11+, gcc, cmake, and Node 22+. Quint 0.33.1 is pinned in
-`spec/package-lock.json`. On first use it downloads its Rust evaluator (v0.7.1).
+`spec/package-lock.json`. On first use it downloads its Rust evaluator (v0.7.1)
+through the GitHub API; `sh tools/fetch_quint_evaluator.sh` installs the same binary from a
+pinned, hash-verified release URL instead, which is what CI does.
 
 ```sh
 sh tools/build_goose.sh /abs/path/goose      # pinned compiler, hash-verified, built outside the repo
