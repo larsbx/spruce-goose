@@ -47,4 +47,6 @@ make check      # all of the above
 ```
 
 Artifacts go to `build/evidence/`: the ITF, the steps, the traces, and the generated `*_replay.qnt`.
+CI (`.github/workflows/check.yml`) runs `make check` on every push to `main` and every PR,
+using a compiler built by `tools/build_goose.sh` and cached by its pin. It uploads `build/evidence/`.
 To rerun one failing replay, use `cd spec && npx quint test ../build/evidence/<name>_replay.qnt`.
