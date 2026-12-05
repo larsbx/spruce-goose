@@ -1,0 +1,160 @@
+// The supervisor's functional core: state, events, the step function, the
+// abstraction alpha and the model invariants. No threads, no queues, no IO.
+// Mirrors spec/supervisor.qnt; the names below follow the spec's.
+import std;
+
+let MAXW = 16;
+let MAXJ = 64;
+let K_MAX = 2 + MAXW + MAXJ;           // longest observation vector
+
+// Event kinds on the wire and in the supervisor's inbox. 0..4 are the spec's
+// actions; the rest are protocol messages the model does not see.
+let INIT = -1;
+let SUBMIT = 0;
+let TAKE = 1;
+let COMPLETE = 2;
+let CRASH = 3;
+let RESTART = 4;
+let EXITED = 5;                        // a worker returned normally (shutdown)
+let STOP = 6;                          // driven mode: end of input
+let END = 7;                           // end of a log
+let PROBE = 8;                         // PROBE + k: "would you accept k?", never committed
+
+struct Rec { kind: i32, w: i32, job: i32 }
+
+// ---- state -------------------------------------------------------------------
+
+enum Slot { Idle, Busy { job: i32 }, Down }               // = spec type Slot
+enum JobSt { Unsubmitted, Ready, Running, Done }          // spec sets, per job
+
+struct Sup {
+    slot: Slot[..MAXW],
+    job: JobSt[..MAXJ],
+    crashes: i32,
+    restarts: i32,
+}
+
+fn sup_new(nw: i64, nj: i64) -> Sup {
+    assert(nw >= 1 && nw <= MAXW && nj >= 1 && nj <= MAXJ);
+    var s = Sup { slot: [], job: [], crashes: 0, restarts: 0 };
+    for i in nw { s.slot.push(Slot.Idle); }
+    for i in nj { s.job.push(JobSt.Unsubmitted); }
+    return s;
+}
+
+fn held(x: Slot) -> i32 { match x { Busy b => b.job, _ => -1 } }
+fn is_idle(x: Slot) -> bool { match x { Idle => true, _ => false } }
+fn is_down(x: Slot) -> bool { match x { Down => true, _ => false } }
+fn has_w(s: Sup&, w: i32) -> bool { w >= 0 && w < s.slot.len }
+fn has_j(s: Sup&, j: i32) -> bool { j >= 0 && j < s.job.len }
+
+fn all_done(s: Sup&) -> bool {
+    for x in s.job { if x != JobSt.Done { return false; } }
+    true
+}
+
+// ---- events and the step function -------------------------------------------
+// One case function per spec action. The guard is the action's enabling
+// condition, the body its update; `false` means disabled, state untouched.
+// Adding a variant to Ev is a compile error until it has its own case.
+
+enum Ev {
+    Submit { job: i32 },
+    Take { w: i32, job: i32 },
+    Complete { w: i32, job: i32 },
+    Crash { w: i32 },
+    Restart { w: i32 },
+}
+
+fn apply(e: Ev.Submit, s: Sup&) -> bool {
+    guard has_j(s, e.job) && s.job[e.job] == JobSt.Unsubmitted else { return false; }
+    s.job[e.job] = JobSt.Ready;
+    true
+}
+
+fn apply(e: Ev.Take, s: Sup&) -> bool {
+    guard has_w(s, e.w) && is_idle(s.slot[e.w]) && has_j(s, e.job) && s.job[e.job] == JobSt.Ready
+    else { return false; }
+    s.slot[e.w] = Slot.Busy { job: e.job };
+    s.job[e.job] = JobSt.Running;
+    true
+}
+
+fn apply(e: Ev.Complete, s: Sup&) -> bool {
+    // has_j first: held(Idle) is -1, so Complete(w, -1) would match an idle worker.
+    guard has_w(s, e.w) && has_j(s, e.job) && held(s.slot[e.w]) == e.job else { return false; }
+    s.slot[e.w] = Slot.Idle;
+    s.job[e.job] = JobSt.Done;
+    true
+}
+
+fn apply(e: Ev.Crash, s: Sup&) -> bool {
+    guard has_w(s, e.w) else { return false; }
+    let j = held(s.slot[e.w]);
+    guard j >= 0 else { return false; }
+    s.slot[e.w] = Slot.Down;
+    s.job[j] = JobSt.Ready;
+    s.crashes++;
+    true
+}
+
+fn apply(e: Ev.Restart, s: Sup&) -> bool {
+    guard has_w(s, e.w) && is_down(s.slot[e.w]) else { return false; }
+    s.slot[e.w] = Slot.Idle;
+    s.restarts++;
+    true
+}
+
+// A wire record as an event; `false` for kinds that are not spec actions.
+fn decode(r: Rec) -> Ev, bool {
+    match r.kind {
+        SUBMIT => { return Ev.Submit { job: r.job }, true; },
+        TAKE => { return Ev.Take { w: r.w, job: r.job }, true; },
+        COMPLETE => { return Ev.Complete { w: r.w, job: r.job }, true; },
+        CRASH => { return Ev.Crash { w: r.w }, true; },
+        RESTART => { return Ev.Restart { w: r.w }, true; },
+        _ => { return Ev.Submit { job: -1 }, false; },
+    }
+}
+
+// Decode and apply, then re-establish the invariants. `false`: refused.
+fn step(s: Sup&, r: Rec) -> bool {
+    let e, known = decode(r);
+    guard known else { return false; }
+    let ok = apply(e, s);
+    check(s);
+    ok
+}
+
+// ---- invariants: spec `partition` and `accounting` --------------------------
+
+fn check(s: Sup&) {
+    var down = 0;
+    for x in s.slot {
+        if is_down(x) { down++; }
+        let j = held(x);
+        if j >= 0 { assert(has_j(s, j) && s.job[j] == JobSt.Running); }
+    }
+    for j in s.job.len {
+        var holders = 0;
+        for x in s.slot { if held(x) == j { holders++; } }
+        assert(holders == (if s.job[j] == JobSt.Running { 1 } else { 0 }));   // partition
+    }
+    assert(s.crashes - s.restarts == down);                                    // accounting
+}
+
+// ---- abstraction: identical to spec `alpha` ---------------------------------
+
+fn slot_code(x: Slot) -> i32 { match x { Idle => -1, Down => -2, Busy b => b.job } }
+
+fn job_code(x: JobSt) -> i32 {
+    match x { Unsubmitted => 0, Ready => 1, Running => 2, Done => 3 }
+}
+
+fn alpha(s: Sup&, out: i32[..K_MAX]&) {
+    out.clear();
+    out.push(s.crashes);
+    out.push(s.restarts);
+    for x in s.slot { out.push(slot_code(x)); }
+    for x in s.job { out.push(job_code(x)); }
+}
