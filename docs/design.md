@@ -101,6 +101,25 @@ The tree nests only ⌈log₂ n⌉ deep.
 * **Rust evaluator recursion limit.** This is what the balanced `then` tree works around (see
   above).
 
+## Accepted dependency risk: `tar` in Quint
+
+`@informalsystems/quint` 0.33.1 depends on `tar` ^7.5.13 and locks 7.5.24. Dependabot reports 20
+advisories against it: symlink escapes, PAX header injection, and resource exhaustion, affecting
+every version up to and including 8.0.1. As of 2026-12-05 this risk is **accepted, not fixed**.
+
+* **Exposure.** Quint uses `tar` in one place: unpacking the Apalache release it downloads from
+  GitHub over HTTPS for `quint verify`. `make check` and CI never run `quint verify`. The Rust
+  evaluator is unpacked without `tar`, and CI installs it from a pinned, hash-verified URL anyway
+  (`tools/fetch_quint_evaluator.sh`). Exploiting the advisories would require a malicious archive
+  served in place of Quint's own Apalache release.
+* **Why not override.** With `"overrides": { "tar": "8.1.3" }` the audit is clean, but Quint's
+  `pipeline(res.body, tar.extract({ … }))` fails with `ERR_MISSING_ARGS`, so `quint verify` cannot
+  unpack Apalache. With 7.5.24 the same command succeeds. No Quint release up to 0.35.0 moves past
+  `tar` ^7.5.13.
+* **Revisit** when a Quint release supports `tar` ≥ 8.0.2 (bump the pin and drop this note), or
+  before any `quint verify` or Apalache work in CI. In that case, pre-install and hash-verify
+  Apalache the same way as the evaluator, so `tar` never handles a downloaded archive.
+
 ## Controls
 
 `make controls` mutates the code and the traces. Each mutant must be detected:

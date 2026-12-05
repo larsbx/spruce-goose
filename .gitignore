@@ -1,3 +1,4 @@
 build/
 spec/node_modules/
 __pycache__/
+spec/_apalache-out/
