@@ -94,6 +94,25 @@ class Quint(unittest.TestCase):
             spruce.to_quint(bad, "../spec/supervisor")
 
 
+class Partial(unittest.TestCase):
+    def test_observer_view_drops_hidden_events_and_states(self):
+        p = spruce.PROBE
+        t = spruce.Trace(2, 3, ((0, -1, 1, 1), (1, 0, 1, 1), (p + 2, 0, 1, 0), (3, 0, -1, 1),
+                                (4, 0, -1, 1), (1, 1, 1, 1), (2, 1, 1, 1)), ())
+        self.assertEqual(spruce.observe(t), [(3, 0, -1), (2, 1, 1)])
+
+    def test_module_shape(self):
+        q = spruce.to_partial([(3, 0, -1), (2, 1, 1)], 2, 3, "../spec/supervisor")
+        self.assertIn("pure val OBS: List[(int, int, int)] = [(3, 0, -1), (2, 1, 1)]", q)
+        self.assertIn("all { primed, expected(2, w, j), Complete(w, j), idx' = idx + 1 }", q)
+        self.assertIn("all { primed, focus(w), Take(w, j), idx' = idx }", q)
+
+    def test_mutants(self):
+        m = spruce.partial_mutants([(3, 0, -1), (2, 1, 1)], 2)
+        self.assertEqual(m["completed-twice"][-1], (2, 1, 1))
+        self.assertEqual(m["unknown-worker"][0], (2, 2, 1))
+
+
 class Coverage(unittest.TestCase):
     def test_goals_parsed_from_spec(self):
         g = spruce.goals()

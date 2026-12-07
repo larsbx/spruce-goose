@@ -148,6 +148,7 @@ first accepted, then removed as follows.
 | `complete-idle-regression` | probe, out-of-bounds abort |
 | `outcome-from-wrong-worker` (shell) | live refusal: `Complete(0, j)` while worker 0 holds another job |
 | trace: state bit flipped, step dropped, probe answer flipped | Quint replay rejects each |
+| partial log: an outcome repeated, a crash after all work is done, an unknown worker | TLC finds no explaining behavior for any |
 
 A mutant's anchor text must occur exactly once. Otherwise a refactor could silently turn a mutant
 back into the unmutated program.
@@ -187,7 +188,49 @@ the same as for the vacuity witnesses, applied to the implementation instead of 
 Uniform `oneOf` makes MBT runs crash-heavy, and live runs make up for the thin completion paths.
 Both answers of every guard are exercised.
 
+## Partial-log trace validation
+
+Full-state replay assumes the log carries α after every step. A production log usually would not.
+`make ptv` keeps only what the monitors report, the sequence of `Complete(w, j)` and `Crash(w)`,
+and asks whether **some** behavior of the model emits exactly that sequence. Submit, Take and
+Restart, the dispatch choices and all states are hidden, so the checker has to solve for them.
+
+`tools/spruce.py` generates a module `partial` over the supervisor instance. It adds a cursor
+`idx` into the observation list `OBS`. Hidden actions leave `idx` unchanged, an observed action
+is enabled only if it equals `OBS[idx]` and then advances `idx`, and the invariant
+`unmatched = idx < length(OBS)` is violated exactly when some behavior has emitted the whole log.
+A counterexample means accept, and "no violation" means reject.
+
+**Backend.** Apalache (SMT, bounded) needed more than 9 minutes on 3 workers × 5 jobs at the
+bound 4·|OBS|. TLC (explicit state, through Quint's `--backend=tlc`, using the jar in the pinned
+Apalache install) is exhaustive on a finite space and needs no bound.
+
+**Reduction.** Even under TLC the unreduced space explodes: the 4×12 run did not finish in 9
+minutes, because hidden Submits and Takes interleave freely. The generated module therefore
+searches only canonical behaviors, defined as follows:
+
+* all jobs are submitted first, in ascending order (`lowest`, `primed`);
+* `Take(w, _)` and `Restart(w)` happen only when `OBS[idx]` is w's event (`focus`).
+
+This is complete for the existence question. Every guard is monotone in `submitted` and `ready`;
+`Take(w, _)` and `Restart(w)` write only w's slot, `ready` and `restarts`, which no guard reads;
+and in the original behavior no other worker can take the job w holds. So any explaining behavior
+can be reordered into a canonical one: submit everything early, and push each hidden step on w
+forward to just before w's next observation. The reduction is also sound, since canonical
+behaviors are behaviors of the model. With it, all seven live configurations, up to 16 × 64, are
+explained in under a minute in total.
+
+What this adds over full-state replay: the outcome stream alone is consistent with the protocol.
+That is the check an operator could run on a deployed pool that logs only results. Its strength is
+bounded by the observation, so a log that drops a Take but keeps every outcome is still explained,
+whereas the full-state replay (`step-dropped`) catches it.
+
 ## Next
 
-* Validate traces with Apalache or TLC for partial logs, where states are unobserved and
-  nondeterminism has to be solved, rather than only for full-state replay.
+All three items from the earlier list are done: ownership at dispatch (assumption 1),
+targeted coverage, and partial-log validation. Open directions:
+
+* Liveness. Every job submitted is eventually done under fair dispatch and finitely many crashes
+  per job. This needs a temporal property (TLC) and a fairness assumption on the shell.
+* A partial-log control that is valid only via a non-canonical order, to witness the reduction's
+  completeness empirically as well as by argument.

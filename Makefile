@@ -5,7 +5,7 @@ export CC ?= gcc
 QUINT = cd spec && npx --no-install quint
 SRC = $(wildcard src/*.goose)
 
-.PHONY: all quint-tools spec verify build unit mbt cover tv controls check clean
+.PHONY: all quint-tools spec verify build unit mbt cover tv ptv controls check clean
 
 all: check
 
@@ -60,11 +60,15 @@ cover: build/mbt quint-tools
 tv: build/system spec/node_modules
 	python3 tools/spruce.py tv 1:1:0 1:5:1 2:3:2 3:5:2 4:12:3 8:40:4 16:64:2
 
+# The same live runs, seen only through their outcomes: TLC must find the hidden steps.
+ptv: build/system quint-tools
+	python3 tools/spruce.py ptv 1:1:0 1:5:1 2:3:2 3:5:2 4:12:3 8:40:4 16:64:2
+
 # Every mutant of the code and of a valid trace must be detected.
-controls: build/mbt spec/node_modules
+controls: build/mbt quint-tools
 	python3 tools/spruce.py controls --instance=small --jobs=3 --runs=6 --seed=1 --steps=30
 
-check: spec verify unit mbt cover tv controls
+check: spec verify unit mbt cover tv ptv controls
 
 clean:
 	rm -rf build
