@@ -94,5 +94,15 @@ class Quint(unittest.TestCase):
             spruce.to_quint(bad, "../spec/supervisor")
 
 
+class Coverage(unittest.TestCase):
+    def test_goals_parsed_from_spec(self):
+        g = spruce.goals()
+        self.assertIn("quiescent", g)
+        self.assertEqual(len(g), len(set(g)))
+        text = (spruce.SPEC / "coverage.qnt").read_text()
+        for goal in g:
+            self.assertIn(f"val {goal}: bool =", text)
+
+
 if __name__ == "__main__":
     unittest.main()

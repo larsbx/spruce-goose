@@ -152,6 +152,30 @@ first accepted, then removed as follows.
 A mutant's anchor text must occur exactly once. Otherwise a refactor could silently turn a mutant
 back into the unmutated program.
 
+## Targeted coverage
+
+Uniform `oneOf` simulation reaches some situations only by luck. Using `--witnesses` over the
+`make mbt` budget for `medium` (20 traces × 60 steps), the two completion goals were reached in
+0/20, 2/20 and 1/20 traces at seeds 100, 200 and 300. The `make mbt` seeds start at 100, so its
+runs never finished all the work in the presence of crashes.
+
+`spec/coverage.qnt` names goals as state predicates:
+
+| Goal | Holds when |
+|---|---|
+| `allDown` | every worker is Down |
+| `crashBesideBusy` | one worker is Down while another holds a job |
+| `restartWithBacklog` | after a restart, no worker is Down and two or more jobs are ready |
+| `allBusy` | every worker holds a job |
+| `doneDespiteCrashes` | all jobs are done after at least 3 crashes |
+| `quiescent` | all jobs are done, and every crash has been restarted |
+
+For each goal, `make cover` asks the simulator for a behavior that violates `not(goal)`, so the
+trace ends where the goal holds. It then replays that trace through `build/mbt` with probes and
+validates the result like any other MBT trace. A goal that no run reaches within the sample budget
+fails the target, and `make controls` checks that failure with an unreachable goal. The approach is
+the same as for the vacuity witnesses, applied to the implementation instead of only the model.
+
 ## Coverage of one `make check`
 
 | | Submit | Take | Complete | Crash | Restart |
@@ -165,7 +189,5 @@ Both answers of every guard are exercised.
 
 ## Next
 
-* Generate MBT runs with Apalache or by guided simulation, to target action coverage such as
-  crash and restart in the same state, instead of relying on uniform `oneOf`.
 * Validate traces with Apalache or TLC for partial logs, where states are unobserved and
   nondeterminism has to be solved, rather than only for full-state replay.

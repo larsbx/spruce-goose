@@ -5,7 +5,7 @@ export CC ?= gcc
 QUINT = cd spec && npx --no-install quint
 SRC = $(wildcard src/*.goose)
 
-.PHONY: all quint-tools spec verify build unit mbt tv controls check clean
+.PHONY: all quint-tools spec verify build unit mbt cover tv controls check clean
 
 all: check
 
@@ -53,6 +53,10 @@ mbt: build/mbt spec/node_modules
 	python3 tools/spruce.py mbt --instance=small  --jobs=3 --runs=10 --seed=1  --steps=30
 	python3 tools/spruce.py mbt --instance=medium --jobs=5 --runs=20 --seed=100 --steps=60
 
+# One targeted trace per goal in spec/coverage.qnt; a goal no run reaches fails.
+cover: build/mbt quint-tools
+	python3 tools/spruce.py cover --instance=medium --jobs=5 --steps=100
+
 tv: build/system spec/node_modules
 	python3 tools/spruce.py tv 1:1:0 1:5:1 2:3:2 3:5:2 4:12:3 8:40:4 16:64:2
 
@@ -60,7 +64,7 @@ tv: build/system spec/node_modules
 controls: build/mbt spec/node_modules
 	python3 tools/spruce.py controls --instance=small --jobs=3 --runs=6 --seed=1 --steps=30
 
-check: spec verify unit mbt tv controls
+check: spec verify unit mbt cover tv controls
 
 clean:
 	rm -rf build

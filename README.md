@@ -20,6 +20,7 @@ architecture, the α mapping, the assumptions, and what has been found so far.
 |---|---|
 | `spec/supervisor.qnt` | Model: state, guards `can*`, actions, `alpha`, invariants, vacuity witnesses |
 | `spec/supervisor_test.qnt` | Unit runs, scenario by scenario |
+| `spec/coverage.qnt` | Coverage goals: state predicates that targeted MBT traces must reach |
 | `spec/instances.qnt` | Closed instances `small` (2w×3j) and `medium` (3w×5j) |
 | `src/core.goose` | Functional core: `Sup`, `Ev`, one case function per action, `check`, `alpha` |
 | `src/shell.goose` | Actors: supervisor, monitor (link), contained worker; the probe path |
@@ -44,6 +45,7 @@ make spec       # typecheck, 11 unit runs, bounded simulation of inv, vacuity wi
 make verify     # Apalache bounded model checking: inv to depth 8, restart witness reachable
 make unit       # bridge tests + Goose core tests
 make mbt        # 30 seeds (small and medium instances), 3 probes per model step
+make cover      # one targeted MBT trace per coverage goal (spec/coverage.qnt); unreached fails
 make tv         # live runs: 1w×1j … 16w×64j, poison moduli 0–4 (1: every first attempt crashes)
 make controls   # every mutant must be detected
 make check      # all of the above

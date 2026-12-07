@@ -6,6 +6,7 @@
   build    compile a Goose root to an executable (one place for the flags)
   mbt      generate, replay through build/mbt with probes, validate; per seed
   tv       run build/system, validate its trace; per configuration
+  cover    one targeted MBT trace per coverage goal (spec/coverage.qnt); unreached fails
   controls mutate code and traces; every mutant must be detected
 
 The wire codec mirrors src/wire.goose. Alpha is defined once on each side
@@ -17,6 +18,7 @@ import argparse
 import json
 import os
 import random
+import re
 import shutil
 import struct
 import subprocess
@@ -233,15 +235,35 @@ def build(root: Path, out: Path) -> None:
             raise RuntimeError(f"build failed: {' '.join(cmd)}\n{log}")
 
 
-def mbt_case(seed: int, a, bin_dir: Path, work: Path) -> tuple[bool, str]:
-    itf, steps, trace = (work / f"mbt-{seed}.{x}" for x in ("itf.json", "steps.bin", "trace.bin"))
-    g = quint("run", "instances.qnt", f"--main={a.instance}", "--mbt", f"--max-steps={a.steps}",
-              "--max-samples=1", f"--seed={seed}", "--invariant=inv", f"--out-itf={itf}")
-    if g.returncode:
-        return False, f"generation failed\n{g.stdout}{g.stderr}"
+def replay(name: str, gen: list[str], expect_violation: bool, seed: int, a, bin_dir: Path,
+           work: Path) -> tuple[bool, str]:
+    """Generate one model trace, replay it through build/mbt with probes, validate."""
+    itf, steps, trace = (work / f"{name}.{x}" for x in ("itf.json", "steps.bin", "trace.bin"))
+    itf.unlink(missing_ok=True)
+    g = quint("run", *gen, "--mbt", f"--max-steps={a.steps}", f"--seed={seed}", f"--out-itf={itf}")
+    if bool(g.returncode) != expect_violation or not itf.exists():
+        want = "a trace reaching the goal" if expect_violation else "a trace with inv intact"
+        return False, f"generation did not produce {want}\n{g.stdout}{g.stderr}"
     steps.write_bytes(encode(from_itf(json.loads(itf.read_text()), a.jobs, a.probes, seed)))
     code, log = run([str(bin_dir / "mbt"), str(steps), str(trace)], timeout=a.timeout)
     return (validate(trace, work) if code == 0 else (False, log))
+
+
+def mbt_case(seed: int, a, bin_dir: Path, work: Path) -> tuple[bool, str]:
+    gen = ["instances.qnt", f"--main={a.instance}", "--max-samples=1", "--invariant=inv"]
+    return replay(f"mbt-{seed}", gen, False, seed, a, bin_dir, work)
+
+
+def goals() -> list[str]:
+    """Coverage goals: every `val notG: bool = not(G)` in spec/coverage.qnt."""
+    return re.findall(r"val not\w+: bool = not\((\w+)\)", (SPEC / "coverage.qnt").read_text())
+
+
+def cover_case(goal: str, a, bin_dir: Path, work: Path) -> tuple[bool, str]:
+    """Ask the simulator to violate not(goal): the trace ends where the goal holds."""
+    gen = ["coverage.qnt", "--main=coverage", f"--max-samples={a.samples}",
+           f"--invariant=not{goal[0].upper()}{goal[1:]}"]
+    return replay(f"cover-{goal}", gen, True, a.seed, a, bin_dir, work)
 
 
 def tv_case(cfg: str, a, bin_dir: Path, work: Path) -> tuple[bool, str]:
@@ -328,6 +350,11 @@ def cmd_controls(a) -> int:
         rejected = not validate(path, work)[0]
         escaped += not rejected
         print(f"trace mutant {name}: {'rejected' if rejected else 'ACCEPTED'}")
+    # The coverage gate must fail on a goal no behavior reaches (`not(goal)` = true).
+    unreachable = ["coverage.qnt", "--main=coverage", "--max-samples=200", "--invariant=true"]
+    gated = not replay("cover-unreachable", unreachable, True, a.seed, a, a.bin, work)[0]
+    escaped += not gated
+    print(f"coverage control unreachable-goal: {'failed the gate' if gated else 'PASSED THE GATE'}")
     return int(escaped > 0)
 
 
@@ -339,13 +366,16 @@ def main(argv=None) -> int:
     q = sub.add_parser("quint"); q.add_argument("trace"); q.add_argument("out")
     bd = sub.add_parser("build"); bd.add_argument("root", type=Path); bd.add_argument("out", type=Path)
     m, t, c = sub.add_parser("mbt"), sub.add_parser("tv"), sub.add_parser("controls")
+    cv = sub.add_parser("cover")
+    cv.add_argument("goals", nargs="*", help="default: every goal in spec/coverage.qnt")
+    cv.add_argument("--samples", type=int, default=5000, help="simulator runs per goal before giving up")
     t.add_argument("configs", nargs="+", help="workers:jobs:poison-modulus")
-    for s in (m, c):
+    for s in (m, c, cv):
         s.add_argument("--instance", default="medium"); s.add_argument("--jobs", type=int, default=5)
         s.add_argument("--runs", type=int, default=20); s.add_argument("--seed", type=int, default=1)
         s.add_argument("--steps", type=int, default=40)
         s.add_argument("--probes", type=int, default=3, help="refusal probes per model step")
-    for s in (m, t, c):
+    for s in (m, t, c, cv):
         s.add_argument("--bin", type=Path, default=ROOT / "build")
         s.add_argument("--work", default=ROOT / "build" / "evidence")
         s.add_argument("--timeout", type=float, default=60)
@@ -363,6 +393,8 @@ def main(argv=None) -> int:
         return report("mbt seed", mbt_case, range(a.seed, a.seed + a.runs), a)
     if a.cmd == "tv":
         return report("tv", tv_case, a.configs, a)
+    if a.cmd == "cover":
+        return report("cover", cover_case, a.goals or goals(), a)
     return cmd_controls(a)
 
 
