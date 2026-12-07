@@ -5,13 +5,14 @@ checked against a [Quint](https://quint-lang.org/) model in both directions:
 
 | Direction | Mechanism | What it establishes |
 |---|---|---|
+| model → solver | **Bounded safety**: compile the pinned Quint source to JSON and check `partition` and `accounting` separately with a hash-verified Apalache/Z3 | No violating model execution was found **within the stated bound**, if the solver completed it |
 | model → code | **MBT**: `quint run --mbt` → ITF → `build/mbt` replays each step through the real supervisor actor and queues, plus **refusal probes** | On generated paths, implementation and model agree on the state (via α) and on which events are enabled |
 | code → model | **Trace validation**: `build/system` runs real contained workers with injected crashes; the supervisor's event log replays in Quint | Each observed live run is a behavior of the model |
 | inside the code | Model invariants `partition`, `accounting` as `assert`s after every step | A violation is a clean abort on the step that causes it |
 | of the checks | **Controls**: 7 code mutants and 3 trace mutants | Every check above can fail |
 
-There is no proof layer. Goose has no Perennial/Rocq path, so the method here is testing and
-nothing in this repository proves a refinement. [docs/design.md](docs/design.md) gives the
+There is no deductive proof layer. Goose has no Perennial/Rocq path; bounded solver
+checks and tests do not prove an unbounded invariant or implementation refinement. [docs/design.md](docs/design.md) gives the
 architecture, the α mapping, the assumptions, and what has been found so far.
 
 ## Layout
@@ -27,7 +28,9 @@ architecture, the α mapping, the assumptions, and what has been found so far.
 | `src/mbt.goose`, `src/system.goose` | Executable roots: the MBT harness and the live system |
 | `src/core_test.goose` | Core unit tests, mirroring `supervisor_test.qnt` |
 | `tools/spruce.py` | Bridge: build, ITF→steps, trace→Quint replay, `mbt`/`tv`/`controls` |
-| `tests/test_spruce.py` | Bridge tests (codec, ITF, replay generation) |
+| `tests/test_spruce.py` | Bridge and simulation-witness tests (codec, ITF, replay generation) |
+| `spec/apalache-pin.json`, `tools/fetch_apalache.py` | Release and complete installed-file manifest; verified acquisition and cache checks |
+| `tools/check_apalache.py`, `tests/test_apalache.py` | Independent bounded SMT checks, controls and evidence-classifier tests |
 
 ## Run
 
@@ -45,10 +48,51 @@ make unit       # bridge tests + Goose core tests
 make mbt        # 30 seeds (small and medium instances), 3 probes per model step
 make tv         # live runs: 1w×1j … 16w×64j, poison moduli 0–4
 make controls   # every mutant must be detected
-make check      # all of the above
+make check      # all of the above (unchanged runtime/model-testing coverage)
 ```
+
+### Independent bounded solver checks
+
+These need Java 21+, curl, Python 3.11+ and the locked Quint installation, but
+**not** Goose, the Rust evaluator, a running Apalache server or a change to the
+npm dependency tree. The installer honors `QUINT_HOME` (default `~/.quint`).
+
+```sh
+make solver-partition   # small: 8 steps; medium: 7 steps
+make solver-accounting  # small: 10 steps; medium: 10 steps
+make solver-controls    # real counterexamples for model mutations and reachability witnesses
+make solver             # all eight checks in sequence
+```
+
+Each Make target provisions the pinned distribution through the verified
+installer. After installation the runner is cache-only; it cannot trigger
+Quint's automatic Apalache download. For example:
+
+```sh
+python3 tools/fetch_apalache.py --archive /path/to/apalache.tgz  # exact pinned release, offline
+python3 tools/fetch_apalache.py --check                        # no download
+python3 tools/check_apalache.py partition --instance small --steps 8
+```
+
+The runner returns 0 only when every requested expectation is met, 1 for a
+confirmed unexpected counterexample or missing required witness, and 2 for
+infrastructure failure/inconclusive solving. The Make targets fail on either
+nonzero status. Each case saves its source snapshot and hashes, flattened JSON,
+exact commands, solver log, result JSON and any counterexample in a fresh
+`build/evidence/solver/` subdirectory. A damaged cache is refused, not repaired
+or silently replaced; use a fresh private `QUINT_HOME` to reinstall.
+
+The default bounds are deliberately modest: they cover paths with all five
+actions, including crashes and restarts, while keeping partition SMT queries
+tractable. The completion control checks a nine-step all-done path. The
+checks concern bounded **model** safety only: they do not check deadlock
+(terminal all-done quiescence is expected), liveness, unbounded correctness,
+or implementation refinement.
+
+### Evidence and CI
 
 Artifacts go to `build/evidence/`: the ITF, the steps, the traces, and the generated `*_replay.qnt`.
 CI (`.github/workflows/check.yml`) runs `make check` on every push to `main` and every PR,
 using a compiler built by `tools/build_goose.sh` and cached by its pin. It uploads `build/evidence/`.
-To rerun one failing replay, use `cd spec && npx quint test ../build/evidence/<name>_replay.qnt`.
+A separate Java 21 solver job runs `make solver` and uploads its evidence even on failure;
+neither job runs Quint's automatic Apalache acquisition. To rerun one failing replay, use `cd spec && npx quint test ../build/evidence/<name>_replay.qnt`.

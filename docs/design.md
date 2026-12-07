@@ -107,20 +107,86 @@ The tree nests only ⌈log₂ n⌉ deep.
 advisories against it: symlink escapes, PAX header injection, and resource exhaustion, affecting
 every version up to and including 8.0.1. As of 2026-12-05 this risk is **accepted, not fixed**.
 
-* **Exposure.** Quint uses `tar` in one place: unpacking the Apalache release it downloads from
-  GitHub over HTTPS for `quint verify`. `make check` and CI never run `quint verify`. The Rust
-  evaluator is unpacked without `tar`, and CI installs it from a pinned, hash-verified URL anyway
-  (`tools/fetch_quint_evaluator.sh`). Exploiting the advisories would require a malicious archive
-  served in place of Quint's own Apalache release.
+* **Exposure.** Quint uses the npm `tar` library in its automatic Apalache download path
+  (`quint verify` and compilation to TLA+ can reach it). Neither the original `make check` job
+  nor the new solver job invokes those paths. The Rust evaluator is installed independently from
+  a pinned, hash-verified URL (`tools/fetch_quint_evaluator.sh`). The accepted dependency risk
+  remains; the new workflow avoids the affected extraction call rather than fixing the package.
 * **Why not override.** With `"overrides": { "tar": "8.1.3" }` the audit is clean, but Quint's
   `pipeline(res.body, tar.extract({ … }))` fails with `ERR_MISSING_ARGS`, so `quint verify` cannot
   unpack Apalache. With 7.5.24 the same command succeeds. No Quint release up to 0.35.0 moves past
   `tar` ^7.5.13.
-* **Upstream:** [quint-co/quint#2110](https://github.com/quint-co/quint/issues/2110) tracks the
-  upgrade to `tar` 8 and the change to the extraction call.
-* **Revisit** when a Quint release supports `tar` ≥ 8.0.2 (bump the pin and drop this note), or
-  before any `quint verify` or Apalache work in CI. In that case, pre-install and hash-verify
-  Apalache the same way as the evaluator, so `tar` never handles a downloaded archive.
+* **Upstream:** [quint-co/quint#2110](https://github.com/quint-co/quint/issues/2110) remains open
+  on 2026-12-06. The npm `latest` release, 0.35.0, still declares `tar` ^7.5.13. The locked
+  0.33.1 package declares default Apalache 0.62.4. A benign one-file archive confirmed the
+  API mismatch between 7.5.24 and 8.1.3 without changing the lockfile. No pin or alert status is changed.
+* **Revisit** when a Quint release supports a fixed `tar` version; separately verify its
+  compatibility, update pins and review the advisory decision. Raw `quint verify` and
+  `quint compile --target=tlaplus` are not part of the new verified workflow.
+
+## Bounded solver layer (2026-12-06)
+
+**Acquisition and compatibility.** `spec/apalache-pin.json` pins the exact POSIX archive
+`v0.62.4/apalache.tgz` (asset 633378609, 192038403 bytes); the SHA-256 agrees with the
+[release checksums](https://github.com/apalache-mc/apalache/releases/download/v0.62.4/sha256sum.txt),
+the [release API](https://api.github.com/repos/apalache-mc/apalache/releases/tags/v0.62.4)
+and the downloaded file. This is a content pin, not a claim that the release tag is immutable
+or an independent signature. The installer checks Quint's manifest, lock, installed version
+and actual default Apalache tag before using the pin. It downloads over HTTPS into a private
+staging directory (or accepts the same archive from disk), verifies the entire compressed file
+before reading it, then copies only the exact manifest of directories and regular files.
+Archive metadata never chooses filesystem destinations or file modes. Each installed file is
+checked by size, mode and digest; the finished tree is moved into Quint's
+`QUINT_HOME/apalache-dist-<version>/apalache` slot atomically. Warm installs and solver
+preflight check the entire tree again. A missing or changed entry fails closed rather than
+falling back to a download from Quint. Cache directories must be owned by the operator and
+not group/world-writable. This is not a sandbox against a compromised local account,
+Java runtime or trusted release.
+
+**Source binding.** `tools/check_apalache.py` snapshots the exact
+`instances.qnt` and `supervisor.qnt`, then calls the pinned local Quint compiler with
+`--target=json --flatten=true --init=init --step=step --invariant=<name>`. It checks the
+flattened module, concrete worker/job sets and all three generated aliases (`q::init`,
+`q::step`, `q::inv`) before invoking the hash-checked JAR locally. Apalache reads this
+Quint JSON directly. No Quint-managed server, unverified existing server, or automatic
+download is used; the JAR, config, init, step, invariant, solver and bound are explicit.
+The JAR digest is also checked before and after each case. The run uses an empty explicit
+config, isolated Java temporary/home directories, incremental Z3, and a fixed
+invariant-checking mode. No random transitions are requested.
+
+| Check | small (2 workers, 3 jobs) | medium (3 workers, 5 jobs) |
+|---|---:|---:|
+| `partition` | 8 steps | 7 steps |
+| `accounting` | 10 steps | 10 steps |
+
+Each query has a 60-second SMT limit and each check a 300-second wall limit. Bounds can be
+raised explicitly through the runner; an inconclusive check remains a failure. Deadlock
+checking is explicitly disabled: the existing model naturally becomes quiescent when all
+jobs finish. This is **safety only**, not a deadlock or liveness theorem, and it says nothing
+about unbounded runs or implementation refinement.
+
+**Outcome contract.** Exit 0 from Apalache is insufficient. In the December 6 deeper
+partition trial, Apalache returned 0, printed the requested bound's no-error message, but
+reported `SmtTimeout` and assumed unresolved queries held. The runner requires
+`NoError`, the actual requested length, invariant checks at each state depth from zero
+through the bound, and the OK exit marker, with no timeout or violation evidence.
+A real invariant violation must have exit 12, the `Error` outcome,
+a matching state-invariant violation message and a fresh, parseable ITF trace.
+The runner checks the ITF's variables, initial state, step count and falsified predicate
+independently; it is not an independent proof of trace reachability. Missing certificates,
+ambiguous logs, invalid inputs, timeouts, deadlock or failed Java/setup are infrastructure
+failures, never accepted negative controls. Evidence records sources, SHA-256s, exact
+commands, exit codes, logs, and the actual bound and outcome. A separate CI job checks
+the solver layer without the compiler/runtime job; the existing `make check` remains.
+
+**Negative solver controls.** Two one-anchor model mutations on private source copies
+remove crash requeue and restart accounting, respectively. They must find genuine
+`partition` and `accounting` counterexamples within 3 and 4 steps. The unchanged
+model's `neverRestarts` and `neverAllDone` must also be violated within 4 and 9 steps.
+These are additional to, not replacements for, the existing code/trace mutants and
+simulated vacuity witnesses. The simulation witnesses now also require Quint's
+structured `violation` status and a nonempty trace, rather than accepting any nonzero exit.
+
 
 ## Controls
 
