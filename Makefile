@@ -1,10 +1,11 @@
 # Requires: GOOSE (the pinned compiler, see tools/build_goose.sh), gcc, node + npm.
+# The independent solver targets additionally require Java 21+ and curl.
 export GOOSE ?= goose
 export CC ?= gcc
 QUINT = cd spec && npx --no-install quint
 SRC = $(wildcard src/*.goose)
 
-.PHONY: all spec build unit mbt tv controls check clean
+.PHONY: all spec build unit mbt tv controls check clean fetch-apalache solver solver-partition solver-accounting solver-controls
 
 all: check
 
@@ -18,11 +19,25 @@ spec: spec/node_modules
 	$(QUINT) test supervisor_test.qnt
 	$(QUINT) run instances.qnt --main=small  --invariant=inv --max-steps=40 --max-samples=3000 --seed=1
 	$(QUINT) run instances.qnt --main=medium --invariant=inv --max-steps=60 --max-samples=3000 --seed=1
-	@for w in neverRestarts neverAllDone; do \
-	  if (cd spec && npx --no-install quint run instances.qnt --main=small --invariant=$$w \
-	        --max-steps=40 --max-samples=3000 --seed=1 >/dev/null 2>&1); then \
-	    echo "vacuity witness $$w was not violated"; exit 1; \
-	  else echo "vacuity witness $$w violated, as required"; fi; done
+	python3 tools/spruce.py witnesses
+
+# Independent bounded SMT checks: keep make check's existing layers intact.
+# The solver runner itself is offline/cache-only; provision through our
+# verified installer, never through Quint's automatic Apalache download.
+fetch-apalache: spec/node_modules
+	python3 tools/fetch_apalache.py
+
+solver-partition: fetch-apalache
+	python3 tools/check_apalache.py partition
+
+solver-accounting: fetch-apalache
+	python3 tools/check_apalache.py accounting
+
+solver-controls: fetch-apalache
+	python3 tools/check_apalache.py controls
+
+solver: fetch-apalache
+	python3 tools/check_apalache.py all
 
 build/%: src/%.goose $(SRC) tools/spruce.py
 	python3 tools/spruce.py build $< $@

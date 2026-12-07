@@ -94,5 +94,19 @@ class Quint(unittest.TestCase):
             spruce.to_quint(bad, "../spec/supervisor")
 
 
+class Witnesses(unittest.TestCase):
+    def test_requires_structured_violation_and_trace(self):
+        result = {"stage": "running", "errors": [], "status": "violation", "trace": [{}]}
+        self.assertEqual(spruce.classify_witness(1, result), "violated")
+        self.assertEqual(spruce.classify_witness(1, dict(result, trace=[])), "infrastructure-failure")
+        self.assertEqual(spruce.classify_witness(1, dict(result, errors=[{"message": "unavailable"}])),
+                         "infrastructure-failure")
+        self.assertEqual(spruce.classify_witness(1, dict(result, stage="typechecking")),
+                         "infrastructure-failure")
+        self.assertEqual(spruce.classify_witness(124, result), "infrastructure-failure")
+        self.assertEqual(spruce.classify_witness(0, dict(result, status="ok")), "not-violated")
+
+
+
 if __name__ == "__main__":
     unittest.main()
