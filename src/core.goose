@@ -15,7 +15,6 @@ let TAKE = 1;
 let COMPLETE = 2;
 let CRASH = 3;
 let RESTART = 4;
-let EXITED = 5;                        // a worker returned normally (shutdown)
 let STOP = 6;                          // driven mode: end of input
 let END = 7;                           // end of a log
 let PROBE = 8;                         // PROBE + k: "would you accept k?", never committed
@@ -47,6 +46,16 @@ fn is_idle(x: Slot) -> bool { match x { Idle => true, _ => false } }
 fn is_down(x: Slot) -> bool { match x { Down => true, _ => false } }
 fn has_w(s: Sup&, w: i32) -> bool { w >= 0 && w < s.slot.len }
 fn has_j(s: Sup&, j: i32) -> bool { j >= 0 && j < s.job.len }
+
+// The lowest idle worker and the lowest ready job, or -1, -1: a Take the
+// model enables, chosen deterministically (the live dispatch policy).
+fn next_take(s: Sup&) -> i32, i32 {
+    var w: i32 = -1;
+    for i in s.slot.len { if is_idle(s.slot[i]) { w = i as i32; break; } }
+    guard w >= 0 else { return -1, -1; }
+    for j in s.job.len { if s.job[j] == JobSt.Ready { return w, j as i32; } }
+    return -1, -1;
+}
 
 fn all_done(s: Sup&) -> bool {
     for x in s.job { if x != JobSt.Done { return false; } }

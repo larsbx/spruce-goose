@@ -2,26 +2,29 @@
 
 ## The system
 
-The pool has *W* workers and *J* jobs. A worker takes a ready job and then completes it, or it
-crashes while holding the job. A crash returns the job to the ready set and leaves the worker
-`Down` until a separate `Restart`.
+The pool has *W* workers and *J* jobs. The supervisor hands a ready job to an idle worker, and
+the worker then completes it or crashes while holding it. A crash returns the job to the ready set
+and leaves the worker `Down` until a separate `Restart`.
 
 ```
-main ──Rec(SUBMIT)──▶ supervisor ──Assign──▶ worker  (thread_spawn_contained)
-                       ▲   │  ▲                  │
-                       │   │  └─Rec(TAKE/COMPLETE)┘
-                       │   └──Logged──▶ main (logger: collects the trace)
-         monitor ──Rec(CRASH/EXITED)──┘   (thread_wait on its contained worker)
+main ──Rec(SUBMIT)──▶ supervisor ──spawn(w, job)──▶ monitor ──spawn_contained──▶ worker(job)
+                       ▲   │                          │
+                       │   └──Logged──▶ main          │ thread_wait: true  → Rec(COMPLETE)
+                       └──────Rec(COMPLETE / CRASH)───┘              false → Rec(CRASH)
 ```
 
 * **Functional core and actor shell.** `src/core.goose` holds the pure step function
-  `step : Sup × Rec → Sup × bool`. `src/shell.goose` runs the effects: it enqueues `Assign`s,
-  sends `RESTART` to itself, and spawns monitors.
+  `step : Sup × Rec → Sup × bool` and the dispatch policy `next_take`. `src/shell.goose` runs the
+  effects: it spawns a monitor per `Take` and sends `RESTART` to itself.
 * **One serialization point.** The supervisor is the only consumer of `Rec`. Its processing order
   is a total order of all events, and that order is the trace. Message-level interleaving is the
   only concurrency there is, because Goose threads share no memory.
-* **Crash as a value.** A worker started with `thread_spawn_contained` aborts alone. Its monitor
-  turns `thread_wait == false` into `Rec(CRASH)`, which is the BEAM link pattern.
+* **Ownership at dispatch.** `Take` is the supervisor's own decision. It commits `Take(w, j)` and
+  only then spawns `monitor(w, j)`, which runs job *j* in a worker contained for that job alone. So
+  the supervisor knows who holds a job before any worker code runs.
+* **Exactly one outcome per `Take`.** The monitor turns `thread_wait` into `Rec(COMPLETE)` when it
+  returns `true` and `Rec(CRASH)` when it returns `false`, which is the BEAM link pattern. An abort
+  anywhere in the worker, on any line, becomes the `CRASH` of the `Take` that started it.
 * **Restart as a self-message.** Because of it, `Crash` and `Restart` are separate events in the
   log, and other events can fall between them, exactly as in the model.
 
@@ -70,13 +73,16 @@ The tree nests only ⌈log₂ n⌉ deep.
 
 ## Assumptions (stated, not checked)
 
-1. **The fault point follows the `TAKE` report.** The injected fault (`assert` in `worker`) comes
-   after `qput(TAKE)`. If a worker aborts between `qget<Assign>` and `qput(TAKE)`, the supervisor
-   cannot know which job was lost. In live mode the supervisor refuses that `CRASH` and stops. The
-   `crash-before-take` control is this case, and the system detects it. Real code would need an
-   acknowledgement or a lease here, and the model does not cover that.
-2. **The model starts after spawn and ends before shutdown.** `EXITED`, stop messages, and process
-   exit are protocol traffic the model does not see.
+1. **Completion means normal termination.** A worker that returns has done its job; the monitor
+   reports `COMPLETE` only then. Work with external effects would need those effects to be
+   idempotent, because a crash after an effect re-runs the job (at-least-once).
+2. **The model ends when the work does.** The live supervisor stops once every job is done and no
+   restart is pending; process exit is outside the model.
+
+An earlier design had long-lived workers pulling from a shared `Assign` queue and reporting
+`TAKE` themselves. A worker that died between dequeuing and reporting lost its job silently, and
+the spec could not see it. Moving `Take` into the supervisor and making workers one-per-job
+removed that window by construction, with no change to the spec.
 3. **The trusted base** is the Goose compiler (~30k lines of C++, written largely by AI), gcc, and
    the Goose runtime's queues and threads. MBT and trace validation run the compiled binary, so they
    test compiler and code together, on the paths they visit.
@@ -86,9 +92,10 @@ The tree nests only ⌈log₂ n⌉ deep.
 
 ## Findings
 
-* **Why `ready` is a set.** Workers dequeue `Assign` in FIFO order, but their `TAKE` reports reach
-  the supervisor in whatever order the threads run. A FIFO model would reject correct live traces.
-  Trace validation forced the weaker abstraction.
+* **Why `ready` is a set.** In the earlier pull design, workers dequeued in FIFO order, but their
+  `TAKE` reports reached the supervisor in thread order, so a FIFO model rejected correct live
+  traces. With dispatch in the supervisor, the set now has a better reason: it leaves the dispatch
+  policy open, and `next_take` (lowest idle worker, lowest ready job) is one refinement of it.
 * **Bug found by refusal probes.** `Complete(w, −1)` on an idle worker passed the guard, because
   `held(Idle) = −1 = job`, and then indexed `job[−1]`. Goose's bounds check made this a clean abort.
   The guard now requires `has_j` first. The regression is pinned in `core_test.goose`, in
@@ -97,7 +104,7 @@ The tree nests only ⌈log₂ n⌉ deep.
 * **Goose pitfall: variant-typed queue messages.** `qput(Ev.Fine { … })` enqueues on the queue for
   the *variant* type `Ev.Fine`, so `qget<Ev>()` never receives it and blocks forever. A
   single-thread reproducer hangs at the pinned revision. Every cross-thread message here is
-  therefore a plain struct (`Rec`, `Assign`, `Logged`).
+  therefore a plain struct (`Rec`, `Logged`).
 * **Rust evaluator recursion limit.** This is what the balanced `then` tree works around (see
   above).
 
@@ -139,7 +146,7 @@ first accepted, then removed as follows.
 | `resubmit-allowed` | probe disagreement |
 | `alpha-idle-down-swapped` | state mismatch in the replay |
 | `complete-idle-regression` | probe, out-of-bounds abort |
-| `crash-before-take` (shell) | live refusal of `CRASH` from an idle worker; trace validation fails |
+| `outcome-from-wrong-worker` (shell) | live refusal: `Complete(0, j)` while worker 0 holds another job |
 | trace: state bit flipped, step dropped, probe answer flipped | Quint replay rejects each |
 
 A mutant's anchor text must occur exactly once. Otherwise a refactor could silently turn a mutant
@@ -162,4 +169,3 @@ Both answers of every guard are exercised.
   crash and restart in the same state, instead of relying on uniform `oneOf`.
 * Validate traces with Apalache or TLC for partial logs, where states are unobserved and
   nondeterminism has to be solved, rather than only for full-state replay.
-* Model the lease or acknowledgement that would discharge assumption 1.

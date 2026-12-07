@@ -44,7 +44,7 @@ make spec       # typecheck, 11 unit runs, bounded simulation of inv, vacuity wi
 make verify     # Apalache bounded model checking: inv to depth 8, restart witness reachable
 make unit       # bridge tests + Goose core tests
 make mbt        # 30 seeds (small and medium instances), 3 probes per model step
-make tv         # live runs: 1w×1j … 16w×64j, poison moduli 0–4
+make tv         # live runs: 1w×1j … 16w×64j, poison moduli 0–4 (1: every first attempt crashes)
 make controls   # every mutant must be detected
 make check      # all of the above
 ```

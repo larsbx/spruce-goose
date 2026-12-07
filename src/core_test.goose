@@ -66,8 +66,21 @@ fn main() {
         refuses(s, ev(SUBMIT, 0, -1), "negativeJob");
         accepts(s, ev(SUBMIT, 0, 0), "x");
         refuses(s, ev(TAKE, 2, 0), "workerOutOfRange");
-        refuses(s, ev(EXITED, 0, -1), "protocolKind");
+        refuses(s, ev(STOP, 0, -1), "protocolKind");
         refuses(s, ev(COMPLETE, 1, -1), "completeIdleWithNoJob");   // found by MBT probes
+    }
+    // next_take proposes only enabled Takes, lowest idle worker and ready job first.
+    block {
+        var s = sup_new(2, 3);
+        let w0, j0 = next_take(s);
+        guard w0 == -1 && j0 == -1 else { abort("next_take on empty"); }
+        accepts(s, ev(SUBMIT, 0, 2), "x"); accepts(s, ev(SUBMIT, 0, 1), "x");
+        let w1, j1 = next_take(s);
+        guard w1 == 0 && j1 == 1 else { abort(str("next_take ", w1, " ", j1)); }
+        accepts(s, ev(TAKE, w1, j1), "x");
+        accepts(s, ev(TAKE, 1, 2), "x");
+        let w2, j2 = next_take(s);
+        guard w2 == -1 else { abort("next_take with no idle worker"); }
     }
     print("core_test: all passed");
 }

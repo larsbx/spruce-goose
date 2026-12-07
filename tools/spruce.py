@@ -274,9 +274,8 @@ MUTANTS = (
     ("resubmit-allowed", "core.goose", "s.job[e.job] == JobSt.Unsubmitted else", "s.job[e.job] != JobSt.Running else", "mbt"),
     ("alpha-idle-down-swapped", "core.goose", "Idle => -1, Down => -2", "Idle => -2, Down => -1", "mbt"),
     ("complete-idle-regression", "core.goose", "has_w(s, e.w) && has_j(s, e.job) && held", "has_w(s, e.w) && held", "mbt"),
-    ("crash-before-take", "shell.goose",
-     "        qput(Rec { kind: TAKE, w: w, job: a.job });\n        assert(!poisoned(pm, a.job, a.attempt));",
-     "        assert(!poisoned(pm, a.job, a.attempt));\n        qput(Rec { kind: TAKE, w: w, job: a.job });", "tv"),
+    ("outcome-from-wrong-worker", "shell.goose",
+     "kind: if ok { COMPLETE } else { CRASH }, w: w,", "kind: if ok { COMPLETE } else { CRASH }, w: 0,", "tv"),
 )
 
 

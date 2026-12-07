@@ -54,7 +54,7 @@ mbt: build/mbt spec/node_modules
 	python3 tools/spruce.py mbt --instance=medium --jobs=5 --runs=20 --seed=100 --steps=60
 
 tv: build/system spec/node_modules
-	python3 tools/spruce.py tv 1:1:0 2:3:2 3:5:2 4:12:3 8:40:4 16:64:2
+	python3 tools/spruce.py tv 1:1:0 1:5:1 2:3:2 3:5:2 4:12:3 8:40:4 16:64:2
 
 # Every mutant of the code and of a valid trace must be detected.
 controls: build/mbt spec/node_modules
