@@ -1,0 +1,21 @@
+{
+  "note": "Tools Quint would otherwise download itself. Each version must equal the named constant in the locked Quint package; tools/quint_tools.py checks it.",
+  "tools": {
+    "evaluator": {
+      "version": "v0.7.1",
+      "quint_constant": ["dist/src/rust/binaryManager.js", "QUINT_EVALUATOR_VERSION"],
+      "url": "https://github.com/quint-co/quint/releases/download/evaluator/v0.7.1/quint_evaluator-x86_64-unknown-linux-gnu.tar.gz",
+      "archive_sha256": "ce0502bdef65dc26c242a9e56379a9bb26de6f3db38f0e3989339d46a542f5eb",
+      "dir": "rust-evaluator-v0.7.1",
+      "probe": "quint_evaluator"
+    },
+    "apalache": {
+      "version": "0.62.4",
+      "quint_constant": ["dist/src/apalache.js", "DEFAULT_APALACHE_VERSION_TAG"],
+      "url": "https://github.com/apalache-mc/apalache/releases/download/v0.62.4/apalache.tgz",
+      "archive_sha256": "8ac8488422c30d552735bae11b92a2d014d8e02e8608702acc08f9a2d8a9abb2",
+      "dir": "apalache-dist-0.62.4",
+      "probe": "apalache/bin/apalache-mc"
+    }
+  }
+}

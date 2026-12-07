@@ -101,26 +101,31 @@ The tree nests only ⌈log₂ n⌉ deep.
 * **Rust evaluator recursion limit.** This is what the balanced `then` tree works around (see
   above).
 
-## Accepted dependency risk: `tar` in Quint
+## Dependency risk resolved: `tar` in Quint
 
-`@informalsystems/quint` 0.33.1 depends on `tar` ^7.5.13 and locks 7.5.24. Dependabot reports 20
-advisories against it: symlink escapes, PAX header injection, and resource exhaustion, affecting
-every version up to and including 8.0.1. As of 2026-12-05 this risk is **accepted, not fixed**.
+`@informalsystems/quint` 0.33.1 requires `tar` ^7.5.13. Every 7.x release carries security
+advisories (20 Dependabot alerts on 7.5.24), fixed only from 8.0.2 on. On 2026-12-05 these were
+first accepted, then removed as follows.
 
-* **Exposure.** Quint uses `tar` in one place: unpacking the Apalache release it downloads from
-  GitHub over HTTPS for `quint verify`. `make check` and CI never run `quint verify`. The Rust
-  evaluator is unpacked without `tar`, and CI installs it from a pinned, hash-verified URL anyway
-  (`tools/fetch_quint_evaluator.sh`). Exploiting the advisories would require a malicious archive
-  served in place of Quint's own Apalache release.
-* **Why not override.** With `"overrides": { "tar": "8.1.3" }` the audit is clean, but Quint's
-  `pipeline(res.body, tar.extract({ … }))` fails with `ERR_MISSING_ARGS`, so `quint verify` cannot
-  unpack Apalache. With 7.5.24 the same command succeeds. No Quint release up to 0.35.0 moves past
-  `tar` ^7.5.13.
-* **Upstream:** [quint-co/quint#2110](https://github.com/quint-co/quint/issues/2110) tracks the
-  upgrade to `tar` 8 and the change to the extraction call.
-* **Revisit** when a Quint release supports `tar` ≥ 8.0.2 (bump the pin and drop this note), or
-  before any `quint verify` or Apalache work in CI. In that case, pre-install and hash-verify
-  Apalache the same way as the evaluator, so `tar` never handles a downloaded archive.
+* **Override.** `spec/package.json` sets `"overrides": { "tar": "8.1.3" }`, and `npm audit` is
+  clean. But Quint's only use of `tar`, `pipeline(res.body, tar.extract({ … }))` when it unpacks a
+  downloaded Apalache, fails under 8.x with `ERR_MISSING_ARGS`.
+* **Quint never runs that code.** `fetchApalache` uses an existing
+  `$QUINT_HOME/apalache-dist-<version>/apalache/bin/apalache-mc` without downloading anything.
+  `tools/quint_tools.py` installs Apalache, and the evaluator as well, from the pinned URLs in
+  `spec/quint-tools.json`. It checks each archive's SHA-256 before extracting it with the system
+  `tar`, and refuses to run if a pinned version differs from the constant in the locked Quint
+  package (`DEFAULT_APALACHE_VERSION_TAG`, `QUINT_EVALUATOR_VERSION`).
+* **Evidence.** `make verify` runs `quint verify` under `tar` 8. Starting from an empty
+  `QUINT_HOME`, the same command fails while unpacking unless the pinned install is in place, so a
+  passing run shows node `tar` was not used. The system `tar` extraction is byte-identical to the
+  tree Quint itself installs (content hash `269e27…`).
+* **Upgrading Quint.** Update both versions and hashes in `spec/quint-tools.json`. The installer
+  refuses to run while they disagree with the locked Quint. Drop the override once a Quint release
+  supports `tar` 8 ([quint-co/quint#2110](https://github.com/quint-co/quint/issues/2110)).
+* **Residual risk.** Calling `quint verify` with an `--apalache-version` other than the pinned one
+  would make Quint download and unpack that version itself, and that fails under `tar` 8 instead
+  of running vulnerable code.
 
 ## Controls
 

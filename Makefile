@@ -1,28 +1,44 @@
-# Requires: GOOSE (the pinned compiler, see tools/build_goose.sh), gcc, node + npm.
+# Requires: GOOSE (the pinned compiler, see tools/build_goose.sh), gcc, node + npm,
+# curl, tar, and Java 17+ (Apalache, for `make verify`).
 export GOOSE ?= goose
 export CC ?= gcc
 QUINT = cd spec && npx --no-install quint
 SRC = $(wildcard src/*.goose)
 
-.PHONY: all spec build unit mbt tv controls check clean
+.PHONY: all quint-tools spec verify build unit mbt tv controls check clean
 
 all: check
 
 spec/node_modules: spec/package.json spec/package-lock.json
 	cd spec && npm ci --ignore-scripts --no-audit --no-fund
 
+# Quint's evaluator and Apalache, pinned and hash-verified, so Quint never
+# downloads either itself (see tools/quint_tools.py). A no-op once installed.
+quint-tools: spec/node_modules
+	python3 tools/quint_tools.py
+
+# $(call violated,<command>,<label>): the command must fail, i.e. find a violation.
+violated = if ($(1)) >/dev/null 2>&1; then echo "$(2) was not violated"; exit 1; \
+           else echo "$(2) violated, as required"; fi
+
 # Model: typecheck, unit runs, bounded invariant simulation, vacuity witnesses
 # (each witness must be violated, proving the run reaches restarts / completion).
-spec: spec/node_modules
+spec: quint-tools
 	$(QUINT) typecheck instances.qnt
 	$(QUINT) test supervisor_test.qnt
 	$(QUINT) run instances.qnt --main=small  --invariant=inv --max-steps=40 --max-samples=3000 --seed=1
 	$(QUINT) run instances.qnt --main=medium --invariant=inv --max-steps=60 --max-samples=3000 --seed=1
 	@for w in neverRestarts neverAllDone; do \
-	  if (cd spec && npx --no-install quint run instances.qnt --main=small --invariant=$$w \
-	        --max-steps=40 --max-samples=3000 --seed=1 >/dev/null 2>&1); then \
-	    echo "vacuity witness $$w was not violated"; exit 1; \
-	  else echo "vacuity witness $$w violated, as required"; fi; done
+	  $(call violated,cd spec && npx --no-install quint run instances.qnt --main=small --invariant=$$w \
+	    --max-steps=40 --max-samples=3000 --seed=1,vacuity witness $$w); done
+
+# Bounded model checking with Apalache: inv holds for every behavior up to the
+# bound, and the restart witness is reachable within it. Runs under tar 8, which
+# cannot unpack Apalache for Quint: passing shows the pinned install was used.
+verify: quint-tools
+	$(QUINT) verify instances.qnt --main=small --invariant=inv --max-steps=8
+	@$(call violated,cd spec && npx --no-install quint verify instances.qnt --main=small \
+	  --invariant=neverRestarts --max-steps=8,verify witness neverRestarts)
 
 build/%: src/%.goose $(SRC) tools/spruce.py
 	python3 tools/spruce.py build $< $@
@@ -44,7 +60,7 @@ tv: build/system spec/node_modules
 controls: build/mbt spec/node_modules
 	python3 tools/spruce.py controls --instance=small --jobs=3 --runs=6 --seed=1 --steps=30
 
-check: spec unit mbt tv controls
+check: spec verify unit mbt tv controls
 
 clean:
 	rm -rf build

@@ -32,15 +32,16 @@ architecture, the α mapping, the assumptions, and what has been found so far.
 ## Run
 
 You need Python 3.11+, gcc, cmake, and Node 22+. Quint 0.33.1 is pinned in
-`spec/package-lock.json`. On first use it downloads its Rust evaluator (v0.7.1)
-through the GitHub API; `sh tools/fetch_quint_evaluator.sh` installs the same binary from a
-pinned, hash-verified release URL instead, which is what CI does.
+`spec/package-lock.json`. Quint's Rust evaluator and Apalache are installed by
+`tools/quint_tools.py` (run by `make spec`/`make verify`) from pinned, hash-verified URLs in
+`spec/quint-tools.json`, so Quint never downloads them itself. `make verify` needs Java 17+.
 
 ```sh
 sh tools/build_goose.sh /abs/path/goose      # pinned compiler, hash-verified, built outside the repo
 export GOOSE=/abs/path/goose/build/goose
 
 make spec       # typecheck, 11 unit runs, bounded simulation of inv, vacuity witnesses
+make verify     # Apalache bounded model checking: inv to depth 8, restart witness reachable
 make unit       # bridge tests + Goose core tests
 make mbt        # 30 seeds (small and medium instances), 3 probes per model step
 make tv         # live runs: 1w×1j … 16w×64j, poison moduli 0–4
