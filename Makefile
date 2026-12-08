@@ -1,32 +1,50 @@
-# Requires: GOOSE (the pinned compiler, see tools/build_goose.sh), gcc, node + npm.
-# The independent solver targets additionally require Java 21+ and curl.
+# Requires: GOOSE (the pinned compiler, see tools/build_goose.sh), gcc, node + npm,
+# curl, tar, and Java 21+ (Apalache and TLC: verify, ptv, controls, solver).
 export GOOSE ?= goose
 export CC ?= gcc
 QUINT = cd spec && npx --no-install quint
 SRC = $(wildcard src/*.goose)
 
-.PHONY: all spec build unit mbt tv controls check clean fetch-apalache solver solver-partition solver-accounting solver-controls
+.PHONY: all quint-tools fetch-apalache spec verify build unit mbt cover tv ptv controls check clean \
+        solver solver-partition solver-accounting solver-controls
 
 all: check
 
 spec/node_modules: spec/package.json spec/package-lock.json
 	cd spec && npm ci --ignore-scripts --no-audit --no-fund
 
+# Quint's Rust evaluator for this platform, pinned and hash-verified, so Quint
+# never downloads it itself (see tools/quint_tools.py). A no-op once installed.
+quint-tools: spec/node_modules
+	python3 tools/quint_tools.py
+
+# Apalache (and the TLC it ships), from its verified installer: the only
+# Apalache acquisition path, never Quint's own download (node tar).
+fetch-apalache: spec/node_modules
+	python3 tools/fetch_apalache.py
+
+# $(call violated,<command>,<label>): the command must fail, i.e. find a violation.
+violated = if ($(1)) >/dev/null 2>&1; then echo "$(2) was not violated"; exit 1; \
+           else echo "$(2) violated, as required"; fi
+
 # Model: typecheck, unit runs, bounded invariant simulation, vacuity witnesses
 # (each witness must be violated, proving the run reaches restarts / completion).
-spec: spec/node_modules
+spec: quint-tools
 	$(QUINT) typecheck instances.qnt
 	$(QUINT) test supervisor_test.qnt
 	$(QUINT) run instances.qnt --main=small  --invariant=inv --max-steps=40 --max-samples=3000 --seed=1
 	$(QUINT) run instances.qnt --main=medium --invariant=inv --max-steps=60 --max-samples=3000 --seed=1
 	python3 tools/spruce.py witnesses
 
-# Independent bounded SMT checks: keep make check's existing layers intact.
-# The solver runner itself is offline/cache-only; provision through our
-# verified installer, never through Quint's automatic Apalache download.
-fetch-apalache: spec/node_modules
-	python3 tools/fetch_apalache.py
+# Bounded model checking with Apalache: inv holds for every behavior up to the
+# bound, and the restart witness is reachable within it. Runs under tar 8, which
+# cannot unpack Apalache for Quint: passing shows the pinned install was used.
+verify: quint-tools fetch-apalache
+	$(QUINT) verify instances.qnt --main=small --invariant=inv --max-steps=8
+	@$(call violated,cd spec && npx --no-install quint verify instances.qnt --main=small \
+	  --invariant=neverRestarts --max-steps=8,verify witness neverRestarts)
 
+# Independent bounded SMT checks (tools/check_apalache.py), offline/cache-only.
 solver-partition: fetch-apalache
 	python3 tools/check_apalache.py partition
 
@@ -52,14 +70,22 @@ mbt: build/mbt spec/node_modules
 	python3 tools/spruce.py mbt --instance=small  --jobs=3 --runs=10 --seed=1  --steps=30
 	python3 tools/spruce.py mbt --instance=medium --jobs=5 --runs=20 --seed=100 --steps=60
 
+# One targeted trace per goal in spec/coverage.qnt; a goal no run reaches fails.
+cover: build/mbt quint-tools
+	python3 tools/spruce.py cover --instance=medium --jobs=5 --steps=100
+
 tv: build/system spec/node_modules
-	python3 tools/spruce.py tv 1:1:0 2:3:2 3:5:2 4:12:3 8:40:4 16:64:2
+	python3 tools/spruce.py tv 1:1:0 1:5:1 2:3:2 3:5:2 4:12:3 8:40:4 16:64:2
+
+# The same live runs, seen only through their outcomes: TLC must find the hidden steps.
+ptv: build/system quint-tools fetch-apalache
+	python3 tools/spruce.py ptv 1:1:0 1:5:1 2:3:2 3:5:2 4:12:3 8:40:4 16:64:2
 
 # Every mutant of the code and of a valid trace must be detected.
-controls: build/mbt spec/node_modules
+controls: build/mbt quint-tools fetch-apalache
 	python3 tools/spruce.py controls --instance=small --jobs=3 --runs=6 --seed=1 --steps=30
 
-check: spec unit mbt tv controls
+check: spec verify unit mbt cover tv ptv controls
 
 clean:
 	rm -rf build

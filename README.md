@@ -8,8 +8,9 @@ checked against a [Quint](https://quint-lang.org/) model in both directions:
 | model → solver | **Bounded safety**: compile the pinned Quint source to JSON and check `partition` and `accounting` separately with a hash-verified Apalache/Z3 | No violating model execution was found **within the stated bound**, if the solver completed it |
 | model → code | **MBT**: `quint run --mbt` → ITF → `build/mbt` replays each step through the real supervisor actor and queues, plus **refusal probes** | On generated paths, implementation and model agree on the state (via α) and on which events are enabled |
 | code → model | **Trace validation**: `build/system` runs real contained workers with injected crashes; the supervisor's event log replays in Quint | Each observed live run is a behavior of the model |
+| code → model, partial | **Partial-log validation**: the same live runs reduced to the monitors' outcomes (Complete, Crash); TLC searches for model behaviors that emit them | Each observed outcome sequence has a model explanation, with Submit, Take and Restart unobserved |
 | inside the code | Model invariants `partition`, `accounting` as `assert`s after every step | A violation is a clean abort on the step that causes it |
-| of the checks | **Controls**: 7 code mutants and 3 trace mutants | Every check above can fail |
+| of the checks | **Controls**: 7 code mutants, 3 trace mutants, 3 partial-log mutants, 1 unreachable coverage goal | Every check above can fail |
 
 There is no deductive proof layer. Goose has no Perennial/Rocq path; bounded solver
 checks and tests do not prove an unbounded invariant or implementation refinement. [docs/design.md](docs/design.md) gives the
@@ -21,6 +22,7 @@ architecture, the α mapping, the assumptions, and what has been found so far.
 |---|---|
 | `spec/supervisor.qnt` | Model: state, guards `can*`, actions, `alpha`, invariants, vacuity witnesses |
 | `spec/supervisor_test.qnt` | Unit runs, scenario by scenario |
+| `spec/coverage.qnt` | Coverage goals: state predicates that targeted MBT traces must reach |
 | `spec/instances.qnt` | Closed instances `small` (2w×3j) and `medium` (3w×5j) |
 | `src/core.goose` | Functional core: `Sup`, `Ev`, one case function per action, `check`, `alpha` |
 | `src/shell.goose` | Actors: supervisor, monitor (link), contained worker; the probe path |
@@ -35,18 +37,22 @@ architecture, the α mapping, the assumptions, and what has been found so far.
 ## Run
 
 You need Python 3.11+, gcc, cmake, and Node 22+. Quint 0.33.1 is pinned in
-`spec/package-lock.json`. On first use it downloads its Rust evaluator (v0.7.1)
-through the GitHub API; `sh tools/fetch_quint_evaluator.sh` installs the same binary from a
-pinned, hash-verified release URL instead, which is what CI does.
+`spec/package-lock.json`. Quint never downloads its tools itself:
+the Rust evaluator comes from `tools/quint_tools.py` (per-platform pins in `spec/quint-tools.json`),
+and Apalache, with the TLC it ships, from `tools/fetch_apalache.py` (`spec/apalache-pin.json`).
+`make verify`, `ptv`, `controls` and `solver` need Java 21+.
 
 ```sh
 sh tools/build_goose.sh /abs/path/goose      # pinned compiler, hash-verified, built outside the repo
 export GOOSE=/abs/path/goose/build/goose
 
 make spec       # typecheck, 11 unit runs, bounded simulation of inv, vacuity witnesses
+make verify     # Apalache bounded model checking: inv to depth 8, restart witness reachable
 make unit       # bridge tests + Goose core tests
 make mbt        # 30 seeds (small and medium instances), 3 probes per model step
-make tv         # live runs: 1w×1j … 16w×64j, poison moduli 0–4
+make cover      # one targeted MBT trace per coverage goal (spec/coverage.qnt); unreached fails
+make tv         # live runs: 1w×1j … 16w×64j, poison moduli 0–4 (1: every first attempt crashes)
+make ptv        # the same live runs as outcome-only logs, explained by TLC
 make controls   # every mutant must be detected
 make check      # all of the above (unchanged runtime/model-testing coverage)
 ```

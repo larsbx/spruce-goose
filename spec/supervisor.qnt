@@ -1,11 +1,10 @@
 // Supervised worker pool: the reference model for src/.
 //
-// Workers take jobs from a shared ready set, complete them, or crash while
-// holding one. A crash returns the job to the ready set and leaves the worker
-// Down until a separate Restart. The ready set is a *set*, not a FIFO: the
-// supervisor observes Take events in the order workers report them, which may
-// differ from the order they dequeued, so trace validation forces this
-// abstraction (see docs/design.md, "Why ready is a set").
+// The supervisor hands ready jobs to idle workers (Take). A worker completes
+// its job or crashes while holding it. A crash returns the job to the ready
+// set and leaves the worker Down until a separate Restart. `ready` is a set,
+// not a FIFO: which ready job goes to which idle worker is left open, so any
+// dispatch policy refines the model (src/core.goose `next_take` is one).
 module supervisor {
   const WORKERS: Set[int]
   const JOBS: Set[int]

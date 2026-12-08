@@ -2,26 +2,29 @@
 
 ## The system
 
-The pool has *W* workers and *J* jobs. A worker takes a ready job and then completes it, or it
-crashes while holding the job. A crash returns the job to the ready set and leaves the worker
-`Down` until a separate `Restart`.
+The pool has *W* workers and *J* jobs. The supervisor hands a ready job to an idle worker, and
+the worker then completes it or crashes while holding it. A crash returns the job to the ready set
+and leaves the worker `Down` until a separate `Restart`.
 
 ```
-main ──Rec(SUBMIT)──▶ supervisor ──Assign──▶ worker  (thread_spawn_contained)
-                       ▲   │  ▲                  │
-                       │   │  └─Rec(TAKE/COMPLETE)┘
-                       │   └──Logged──▶ main (logger: collects the trace)
-         monitor ──Rec(CRASH/EXITED)──┘   (thread_wait on its contained worker)
+main ──Rec(SUBMIT)──▶ supervisor ──spawn(w, job)──▶ monitor ──spawn_contained──▶ worker(job)
+                       ▲   │                          │
+                       │   └──Logged──▶ main          │ thread_wait: true  → Rec(COMPLETE)
+                       └──────Rec(COMPLETE / CRASH)───┘              false → Rec(CRASH)
 ```
 
 * **Functional core and actor shell.** `src/core.goose` holds the pure step function
-  `step : Sup × Rec → Sup × bool`. `src/shell.goose` runs the effects: it enqueues `Assign`s,
-  sends `RESTART` to itself, and spawns monitors.
+  `step : Sup × Rec → Sup × bool` and the dispatch policy `next_take`. `src/shell.goose` runs the
+  effects: it spawns a monitor per `Take` and sends `RESTART` to itself.
 * **One serialization point.** The supervisor is the only consumer of `Rec`. Its processing order
   is a total order of all events, and that order is the trace. Message-level interleaving is the
   only concurrency there is, because Goose threads share no memory.
-* **Crash as a value.** A worker started with `thread_spawn_contained` aborts alone. Its monitor
-  turns `thread_wait == false` into `Rec(CRASH)`, which is the BEAM link pattern.
+* **Ownership at dispatch.** `Take` is the supervisor's own decision. It commits `Take(w, j)` and
+  only then spawns `monitor(w, j)`, which runs job *j* in a worker contained for that job alone. So
+  the supervisor knows who holds a job before any worker code runs.
+* **Exactly one outcome per `Take`.** The monitor turns `thread_wait` into `Rec(COMPLETE)` when it
+  returns `true` and `Rec(CRASH)` when it returns `false`, which is the BEAM link pattern. An abort
+  anywhere in the worker, on any line, becomes the `CRASH` of the `Take` that started it.
 * **Restart as a self-message.** Because of it, `Crash` and `Restart` are separate events in the
   log, and other events can fall between them, exactly as in the model.
 
@@ -70,13 +73,16 @@ The tree nests only ⌈log₂ n⌉ deep.
 
 ## Assumptions (stated, not checked)
 
-1. **The fault point follows the `TAKE` report.** The injected fault (`assert` in `worker`) comes
-   after `qput(TAKE)`. If a worker aborts between `qget<Assign>` and `qput(TAKE)`, the supervisor
-   cannot know which job was lost. In live mode the supervisor refuses that `CRASH` and stops. The
-   `crash-before-take` control is this case, and the system detects it. Real code would need an
-   acknowledgement or a lease here, and the model does not cover that.
-2. **The model starts after spawn and ends before shutdown.** `EXITED`, stop messages, and process
-   exit are protocol traffic the model does not see.
+1. **Completion means normal termination.** A worker that returns has done its job; the monitor
+   reports `COMPLETE` only then. Work with external effects would need those effects to be
+   idempotent, because a crash after an effect re-runs the job (at-least-once).
+2. **The model ends when the work does.** The live supervisor stops once every job is done and no
+   restart is pending; process exit is outside the model.
+
+An earlier design had long-lived workers pulling from a shared `Assign` queue and reporting
+`TAKE` themselves. A worker that died between dequeuing and reporting lost its job silently, and
+the spec could not see it. Moving `Take` into the supervisor and making workers one-per-job
+removed that window by construction, with no change to the spec.
 3. **The trusted base** is the Goose compiler (~30k lines of C++, written largely by AI), gcc, and
    the Goose runtime's queues and threads. MBT and trace validation run the compiled binary, so they
    test compiler and code together, on the paths they visit.
@@ -86,9 +92,10 @@ The tree nests only ⌈log₂ n⌉ deep.
 
 ## Findings
 
-* **Why `ready` is a set.** Workers dequeue `Assign` in FIFO order, but their `TAKE` reports reach
-  the supervisor in whatever order the threads run. A FIFO model would reject correct live traces.
-  Trace validation forced the weaker abstraction.
+* **Why `ready` is a set.** In the earlier pull design, workers dequeued in FIFO order, but their
+  `TAKE` reports reached the supervisor in thread order, so a FIFO model rejected correct live
+  traces. With dispatch in the supervisor, the set now has a better reason: it leaves the dispatch
+  policy open, and `next_take` (lowest idle worker, lowest ready job) is one refinement of it.
 * **Bug found by refusal probes.** `Complete(w, −1)` on an idle worker passed the guard, because
   `held(Idle) = −1 = job`, and then indexed `job[−1]`. Goose's bounds check made this a clean abort.
   The guard now requires `has_j` first. The regression is pinned in `core_test.goose`, in
@@ -97,32 +104,36 @@ The tree nests only ⌈log₂ n⌉ deep.
 * **Goose pitfall: variant-typed queue messages.** `qput(Ev.Fine { … })` enqueues on the queue for
   the *variant* type `Ev.Fine`, so `qget<Ev>()` never receives it and blocks forever. A
   single-thread reproducer hangs at the pinned revision. Every cross-thread message here is
-  therefore a plain struct (`Rec`, `Assign`, `Logged`).
+  therefore a plain struct (`Rec`, `Logged`).
 * **Rust evaluator recursion limit.** This is what the balanced `then` tree works around (see
   above).
 
-## Accepted dependency risk: `tar` in Quint
+## Dependency risk resolved: `tar` in Quint
 
-`@informalsystems/quint` 0.33.1 depends on `tar` ^7.5.13 and locks 7.5.24. Dependabot reports 20
-advisories against it: symlink escapes, PAX header injection, and resource exhaustion, affecting
-every version up to and including 8.0.1. As of 2026-12-05 this risk is **accepted, not fixed**.
+`@informalsystems/quint` 0.33.1 requires `tar` ^7.5.13. Every 7.x release carries security
+advisories (20 Dependabot alerts on 7.5.24), fixed only from 8.0.2 on. On 2026-12-05 these were
+first accepted, then removed as follows.
 
-* **Exposure.** Quint uses the npm `tar` library in its automatic Apalache download path
-  (`quint verify` and compilation to TLA+ can reach it). Neither the original `make check` job
-  nor the new solver job invokes those paths. The Rust evaluator is installed independently from
-  a pinned, hash-verified URL (`tools/fetch_quint_evaluator.sh`). The accepted dependency risk
-  remains; the new workflow avoids the affected extraction call rather than fixing the package.
-* **Why not override.** With `"overrides": { "tar": "8.1.3" }` the audit is clean, but Quint's
-  `pipeline(res.body, tar.extract({ … }))` fails with `ERR_MISSING_ARGS`, so `quint verify` cannot
-  unpack Apalache. With 7.5.24 the same command succeeds. No Quint release up to 0.35.0 moves past
-  `tar` ^7.5.13.
-* **Upstream:** [quint-co/quint#2110](https://github.com/quint-co/quint/issues/2110) remains open
-  on 2026-12-06. The npm `latest` release, 0.35.0, still declares `tar` ^7.5.13. The locked
-  0.33.1 package declares default Apalache 0.62.4. A benign one-file archive confirmed the
-  API mismatch between 7.5.24 and 8.1.3 without changing the lockfile. No pin or alert status is changed.
-* **Revisit** when a Quint release supports a fixed `tar` version; separately verify its
-  compatibility, update pins and review the advisory decision. Raw `quint verify` and
-  `quint compile --target=tlaplus` are not part of the new verified workflow.
+* **Override.** `spec/package.json` sets `"overrides": { "tar": "8.1.3" }`, and `npm audit` is
+  clean. But Quint's only use of `tar`, `pipeline(res.body, tar.extract({ … }))` when it unpacks a
+  downloaded Apalache, fails under 8.x with `ERR_MISSING_ARGS`.
+* **Quint never runs that code.** `fetchApalache` uses an existing
+  `$QUINT_HOME/apalache-dist-<version>/apalache/bin/apalache-mc` without downloading anything.
+  That slot is filled only by `tools/fetch_apalache.py` (`spec/apalache-pin.json`, see "Bounded
+  solver layer"), which `make verify`, `ptv`, `controls` and `solver` depend on. The Rust
+  evaluator, which Quint would otherwise fetch through the rate-limited GitHub API, is installed by
+  `tools/quint_tools.py` from per-platform pinned URLs in `spec/quint-tools.json`, extracted with
+  the system `tar`. Both refuse to run if their pinned version differs from the constant in the
+  locked Quint (`DEFAULT_APALACHE_VERSION_TAG`, `QUINT_EVALUATOR_VERSION`).
+* **Evidence.** `make verify` runs `quint verify` under `tar` 8. Starting from an empty
+  `QUINT_HOME`, the same command fails while unpacking unless the verified install is in place, so
+  a passing run shows node `tar` was not used.
+* **Upgrading Quint.** Update `spec/apalache-pin.json` and `spec/quint-tools.json`. Both
+  installers refuse to run while they disagree with the locked Quint. Drop the override once a
+  Quint release supports `tar` 8 ([quint-co/quint#2110](https://github.com/quint-co/quint/issues/2110)).
+* **Residual risk.** Calling `quint verify` with an `--apalache-version` other than the pinned one
+  would make Quint download and unpack that version itself, and that fails under `tar` 8 instead
+  of running vulnerable code.
 
 ## Bounded solver layer (2026-12-06)
 
@@ -200,11 +211,36 @@ structured `violation` status and a nonempty trace, rather than accepting any no
 | `resubmit-allowed` | probe disagreement |
 | `alpha-idle-down-swapped` | state mismatch in the replay |
 | `complete-idle-regression` | probe, out-of-bounds abort |
-| `crash-before-take` (shell) | live refusal of `CRASH` from an idle worker; trace validation fails |
+| `outcome-from-wrong-worker` (shell) | live refusal: `Complete(0, j)` while worker 0 holds another job |
 | trace: state bit flipped, step dropped, probe answer flipped | Quint replay rejects each |
+| partial log: an outcome repeated, a crash after all work is done, an unknown worker | TLC finds no explaining behavior for any |
 
 A mutant's anchor text must occur exactly once. Otherwise a refactor could silently turn a mutant
 back into the unmutated program.
+
+## Targeted coverage
+
+Uniform `oneOf` simulation reaches some situations only by luck. Using `--witnesses` over the
+`make mbt` budget for `medium` (20 traces × 60 steps), the two completion goals were reached in
+0/20, 2/20 and 1/20 traces at seeds 100, 200 and 300. The `make mbt` seeds start at 100, so its
+runs never finished all the work in the presence of crashes.
+
+`spec/coverage.qnt` names goals as state predicates:
+
+| Goal | Holds when |
+|---|---|
+| `allDown` | every worker is Down |
+| `crashBesideBusy` | one worker is Down while another holds a job |
+| `restartWithBacklog` | after a restart, no worker is Down and two or more jobs are ready |
+| `allBusy` | every worker holds a job |
+| `doneDespiteCrashes` | all jobs are done after at least 3 crashes |
+| `quiescent` | all jobs are done, and every crash has been restarted |
+
+For each goal, `make cover` asks the simulator for a behavior that violates `not(goal)`, so the
+trace ends where the goal holds. It then replays that trace through `build/mbt` with probes and
+validates the result like any other MBT trace. A goal that no run reaches within the sample budget
+fails the target, and `make controls` checks that failure with an unreachable goal. The approach is
+the same as for the vacuity witnesses, applied to the implementation instead of only the model.
 
 ## Coverage of one `make check`
 
@@ -217,10 +253,49 @@ back into the unmutated program.
 Uniform `oneOf` makes MBT runs crash-heavy, and live runs make up for the thin completion paths.
 Both answers of every guard are exercised.
 
+## Partial-log trace validation
+
+Full-state replay assumes the log carries α after every step. A production log usually would not.
+`make ptv` keeps only what the monitors report, the sequence of `Complete(w, j)` and `Crash(w)`,
+and asks whether **some** behavior of the model emits exactly that sequence. Submit, Take and
+Restart, the dispatch choices and all states are hidden, so the checker has to solve for them.
+
+`tools/spruce.py` generates a module `partial` over the supervisor instance. It adds a cursor
+`idx` into the observation list `OBS`. Hidden actions leave `idx` unchanged, an observed action
+is enabled only if it equals `OBS[idx]` and then advances `idx`, and the invariant
+`unmatched = idx < length(OBS)` is violated exactly when some behavior has emitted the whole log.
+A counterexample means accept, and "no violation" means reject.
+
+**Backend.** Apalache (SMT, bounded) needed more than 9 minutes on 3 workers × 5 jobs at the
+bound 4·|OBS|. TLC (explicit state, through Quint's `--backend=tlc`, using the jar in the pinned
+Apalache install) is exhaustive on a finite space and needs no bound.
+
+**Reduction.** Even under TLC the unreduced space explodes: the 4×12 run did not finish in 9
+minutes, because hidden Submits and Takes interleave freely. The generated module therefore
+searches only canonical behaviors, defined as follows:
+
+* all jobs are submitted first, in ascending order (`lowest`, `primed`);
+* `Take(w, _)` and `Restart(w)` happen only when `OBS[idx]` is w's event (`focus`).
+
+This is complete for the existence question. Every guard is monotone in `submitted` and `ready`;
+`Take(w, _)` and `Restart(w)` write only w's slot, `ready` and `restarts`, which no guard reads;
+and in the original behavior no other worker can take the job w holds. So any explaining behavior
+can be reordered into a canonical one: submit everything early, and push each hidden step on w
+forward to just before w's next observation. The reduction is also sound, since canonical
+behaviors are behaviors of the model. With it, all seven live configurations, up to 16 × 64, are
+explained in under a minute in total.
+
+What this adds over full-state replay: the outcome stream alone is consistent with the protocol.
+That is the check an operator could run on a deployed pool that logs only results. Its strength is
+bounded by the observation, so a log that drops a Take but keeps every outcome is still explained,
+whereas the full-state replay (`step-dropped`) catches it.
+
 ## Next
 
-* Generate MBT runs with Apalache or by guided simulation, to target action coverage such as
-  crash and restart in the same state, instead of relying on uniform `oneOf`.
-* Validate traces with Apalache or TLC for partial logs, where states are unobserved and
-  nondeterminism has to be solved, rather than only for full-state replay.
-* Model the lease or acknowledgement that would discharge assumption 1.
+All three items from the earlier list are done: ownership at dispatch (assumption 1),
+targeted coverage, and partial-log validation. Open directions:
+
+* Liveness. Every job submitted is eventually done under fair dispatch and finitely many crashes
+  per job. This needs a temporal property (TLC) and a fairness assumption on the shell.
+* A partial-log control that is valid only via a non-canonical order, to witness the reduction's
+  completeness empirically as well as by argument.

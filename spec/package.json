@@ -3,5 +3,10 @@
   "version": "0.1.0",
   "private": true,
   "description": "Pinned Quint toolchain for the spruce-goose reference model",
-  "dependencies": { "@informalsystems/quint": "0.33.1" }
+  "dependencies": {
+    "@informalsystems/quint": "0.33.1"
+  },
+  "overrides": {
+    "tar": "8.1.3"
+  }
 }
