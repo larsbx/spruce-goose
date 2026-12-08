@@ -214,6 +214,8 @@ structured `violation` status and a nonempty trace, rather than accepting any no
 | `outcome-from-wrong-worker` (shell) | live refusal: `Complete(0, j)` while worker 0 holds another job |
 | trace: state bit flipped, step dropped, probe answer flipped | Quint replay rejects each |
 | partial log: an outcome repeated, a crash after all work is done, an unknown worker | TLC finds no explaining behavior for any |
+| liveness (`make live`): each fairness condition dropped, none at all, model crash drops the job | TLC finds a violating behavior for each |
+| partial-log reduction: outcome logs of unconstrained, non-canonical model behaviors | each must be *accepted* |
 
 A mutant's anchor text must occur exactly once. Otherwise a refactor could silently turn a mutant
 back into the unmutated program.
@@ -290,12 +292,51 @@ That is the check an operator could run on a deployed pool that logs only result
 bounded by the observation, so a log that drops a Take but keeps every outcome is still explained,
 whereas the full-state replay (`step-dropped`) catches it.
 
+**Completeness, empirically.** `make controls` also generates unconstrained model behaviors
+(`quint run --mbt`), whose hidden steps fall in arbitrary order, projects each to its outcome log,
+and requires every log to be explained. It also requires at least one of those behaviors to be
+non-canonical (`canonical` in `tools/spruce.py`), so the control cannot pass vacuously. On the
+first run, all 12 sampled behaviors (6 small, 6 medium) were non-canonical and every log was
+explained.
+
+## Liveness
+
+Safety says no job is ever in two places; it does not say a job is ever done. `spec/liveness.qnt`
+states the progress property and the assumptions it needs, and TLC checks it exhaustively:
+
+    live  ≜  Fair ⇒ ∀ j ∈ JOBS. submitted(j) ~> done(j)
+    Fair  ≜  WF(dispatch) ∧ ∀ w. WF(Complete(w, ·)) ∧ ∀ w. WF(Restart(w))
+
+**Assumptions, and who discharges them.**
+
+| Assumption | In the model | In the shell |
+|---|---|---|
+| Finitely many crashes | crash budget `B` (2 small, 3 medium); the only change to `step` | an environment assumption: a job that crashes its worker forever is never done |
+| WF(dispatch) | some Take happens while one stays enabled | stronger: `next_take` runs after every event until no Take is enabled |
+| WF(Complete(w, ·)) | a busy worker eventually reports | the worker terminates (a job's own obligation); the monitor's `thread_wait` turns any end into exactly one report |
+| WF(Restart(w)) | a Down worker is eventually restarted | every committed CRASH self-sends RESTART |
+
+Quint's TLC configuration has `INIT` and `NEXT` but no `SPECIFICATION`, so the fairness has to
+appear as the antecedent of the property rather than in the spec. That is the same thing for
+checking, and it keeps every assumption visible in one formula.
+
+**Results.** `live` holds on small (526 distinct states, complete) and medium (32,890 states,
+about 20 s). Five controls must each be violated, and are:
+
+* `withoutDispatch`, `withoutReports`, `withoutRestarts`: dropping any one fairness condition
+  allows a behavior that stutters with a job pending, so every condition is necessary;
+* `unfair`: no fairness at all;
+* a model mutant in which a crash drops the job instead of requeueing it.
+
+Scope: the shell's side is argued from the code, not checked. Live runs do end only when all work
+is done (`make tv` would hang otherwise), which is consistent with the property but does not prove
+it.
+
 ## Next
 
-All three items from the earlier list are done: ownership at dispatch (assumption 1),
-targeted coverage, and partial-log validation. Open directions:
+The earlier lists are done: ownership at dispatch (assumption 1), targeted coverage,
+partial-log validation, liveness, and the empirical check of the reduction. Open directions:
 
-* Liveness. Every job submitted is eventually done under fair dispatch and finitely many crashes
-  per job. This needs a temporal property (TLC) and a fairness assumption on the shell.
-* A partial-log control that is valid only via a non-canonical order, to witness the reduction's
-  completeness empirically as well as by argument.
+* Check the shell's fairness rather than argue it: for example, a trace property that no event
+  is processed while a Take is enabled and not yet committed.
+* Per-job crash budgets in place of a global one, closer to "finitely many crashes per job".

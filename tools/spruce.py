@@ -7,6 +7,7 @@
   mbt      generate, replay through build/mbt with probes, validate; per seed
   tv       run build/system, validate its trace; per configuration
   ptv      partial-log trace validation: outcomes only, TLC solves for the rest
+  live     liveness under fairness (spec/liveness.qnt) with TLC, plus its controls
   cover    one targeted MBT trace per coverage goal (spec/coverage.qnt); unreached fails
   controls mutate code and traces; every mutant must be detected
   witnesses require real simulation counterexamples, not just a nonzero exit
@@ -211,6 +212,20 @@ def observe(t: Trace) -> list[tuple[int, int, int]]:
     return [(k, w, j if k == 2 else -1) for k, w, j, ok in t.steps if k in OBSERVED and ok]
 
 
+def canonical(t: Trace) -> bool:
+    """Whether a model behavior is already in the reduced search's order: every
+    Submit first, and each hidden Take/Restart on w immediately followed, among
+    observed events, by w's own."""
+    steps = [(k, w) for k, w, _, ok in t.steps if k < PROBE and ok]
+    kinds = [k for k, _ in steps]
+    if 0 in kinds[next((i for i, k in enumerate(kinds) if k != 0), len(kinds)):]:
+        return False
+    for i, (k, w) in enumerate(steps):
+        if k in (1, 4) and next((v for kk, v in steps[i + 1:] if kk in OBSERVED), None) != w:
+            return False
+    return True
+
+
 def to_partial(obs: list[tuple[int, int, int]], workers: int, jobs: int, spec: str) -> str:
     """A Quint module whose behaviors are model behaviors that emit `obs` in order,
     interleaved with any hidden Submit/Take/Restart.
@@ -259,14 +274,56 @@ module partial {{
 def validate_partial(obs, workers: int, jobs: int, name: str, work: Path) -> tuple[bool, str]:
     qnt = work / f"{name}_partial.qnt"
     qnt.write_text(to_partial(obs, workers, jobs, spec_import(qnt)))
-    r = quint("verify", str(qnt), "--backend=tlc", "--main=partial", "--init=tvInit", "--step=tvStep",
-              "--invariant=unmatched")
+    v, log = tlc(str(qnt), "--main=partial", "--init=tvInit", "--step=tvStep", "--invariant=unmatched")
+    if v is None:
+        return False, f"verify did not decide\n{log}"
+    return v, log if v else f"no model behavior emits this log (exhaustive TLC search)\n{log}"
+
+
+def tlc(*args: str) -> tuple[bool | None, str]:
+    """`quint verify --backend=tlc`: True on a violation, False on an exhaustive
+    pass, None when TLC decided nothing (setup or tool failure)."""
+    r = quint("verify", "--backend=tlc", *args)
     log = r.stdout + r.stderr
-    if "found a counterexample" in log or "[violation]" in log:
+    if r.returncode != 0 and "[violation]" in log and "found a counterexample" in log:
         return True, log
-    if "No violation found" in log:
-        return False, f"no model behavior emits this log (exhaustive TLC search)\n{log}"
-    return False, f"verify did not decide\n{log}"
+    if r.returncode == 0 and "[ok] No violation found" in log:
+        return False, log
+    return None, log
+
+
+# ---- liveness: Fair => every submitted job is eventually done -------------------
+# label -> (main module, property, must hold, model mutant or None). A mutant is
+# (original, replacement) in spec/supervisor.qnt; `original` occurs exactly once.
+
+LIVE = {
+    "small": ("liveSmall", "live", True, None),
+    "medium": ("liveMedium", "live", True, None),
+    "small without dispatch fairness": ("liveSmall", "withoutDispatch", False, None),
+    "small without report fairness": ("liveSmall", "withoutReports", False, None),
+    "small without restart fairness": ("liveSmall", "withoutRestarts", False, None),
+    "small without any fairness": ("liveSmall", "unfair", False, None),
+    "small, crash loses the job": ("liveSmall", "live", False,
+     ("ready' = ready.union(Set(held(slot.get(w)))),", "ready' = ready,")),
+}
+
+
+def live_case(label: str, a, bin_dir: Path, work: Path) -> tuple[bool, str]:
+    main, prop, holds, mutant = LIVE[label]
+    spec = SPEC / "liveness.qnt"
+    if mutant:
+        src = (SPEC / "supervisor.qnt").read_text()
+        if src.count(mutant[0]) != 1:
+            return False, f"mutant anchor must occur exactly once: {mutant[0]!r}"
+        d = work / "live" / re.sub(r"\W+", "-", label).strip("-")
+        d.mkdir(parents=True, exist_ok=True)
+        (d / "supervisor.qnt").write_text(src.replace(mutant[0], mutant[1]))
+        shutil.copy(spec, d / "liveness.qnt")
+        spec = d / "liveness.qnt"
+    v, log = tlc(str(spec), f"--main={main}", "--init=liveInit", "--step=liveStep", f"--temporal={prop}")
+    if v is None:
+        return False, f"TLC did not decide\n{log}"
+    return v != holds, log
 
 
 # ---- pipelines ----------------------------------------------------------------
@@ -338,23 +395,35 @@ def build(root: Path, out: Path) -> None:
             raise RuntimeError(f"build failed: {' '.join(cmd)}\n{log}")
 
 
-def replay(name: str, gen: list[str], expect_violation: bool, seed: int, a, bin_dir: Path,
-           work: Path) -> tuple[bool, str]:
-    """Generate one model trace, replay it through build/mbt with probes, validate."""
-    itf, steps, trace = (work / f"{name}.{x}" for x in ("itf.json", "steps.bin", "trace.bin"))
+def generate(itf: Path, gen: list[str], expect_violation: bool, seed: int, a,
+             probes: int = 0) -> tuple[Trace | None, str]:
+    """One model behavior from `quint run --mbt`, as model steps (plus probes)."""
     itf.unlink(missing_ok=True)
     g = quint("run", *gen, "--mbt", f"--max-steps={a.steps}", f"--seed={seed}", f"--out-itf={itf}")
     if bool(g.returncode) != expect_violation or not itf.exists():
         want = "a trace reaching the goal" if expect_violation else "a trace with inv intact"
-        return False, f"generation did not produce {want}\n{g.stdout}{g.stderr}"
-    steps.write_bytes(encode(from_itf(json.loads(itf.read_text()), a.jobs, a.probes, seed)))
+        return None, f"generation did not produce {want}\n{g.stdout}{g.stderr}"
+    return from_itf(json.loads(itf.read_text()), a.jobs, probes, seed), ""
+
+
+def mbt_gen(a) -> list[str]:
+    return ["instances.qnt", f"--main={a.instance}", "--max-samples=1", "--invariant=inv"]
+
+
+def replay(name: str, gen: list[str], expect_violation: bool, seed: int, a, bin_dir: Path,
+           work: Path) -> tuple[bool, str]:
+    """Generate one model trace, replay it through build/mbt with probes, validate."""
+    itf, steps, trace = (work / f"{name}.{x}" for x in ("itf.json", "steps.bin", "trace.bin"))
+    model, log = generate(itf, gen, expect_violation, seed, a, a.probes)
+    if model is None:
+        return False, log
+    steps.write_bytes(encode(model))
     code, log = run([str(bin_dir / "mbt"), str(steps), str(trace)], timeout=a.timeout)
     return (validate(trace, work) if code == 0 else (False, log))
 
 
 def mbt_case(seed: int, a, bin_dir: Path, work: Path) -> tuple[bool, str]:
-    gen = ["instances.qnt", f"--main={a.instance}", "--max-samples=1", "--invariant=inv"]
-    return replay(f"mbt-{seed}", gen, False, seed, a, bin_dir, work)
+    return replay(f"mbt-{seed}", mbt_gen(a), False, seed, a, bin_dir, work)
 
 
 def goals() -> list[str]:
@@ -489,6 +558,20 @@ def cmd_controls(a) -> int:
         rejected = not validate_partial(obs, base.workers, base.jobs, f"pmut-{name}", work)[0]
         escaped += not rejected
         print(f"partial-log mutant {name}: {'rejected' if rejected else 'ACCEPTED'}")
+    # The reduction's completeness, empirically: outcome logs of unconstrained
+    # model behaviors, hidden steps in arbitrary order, must all be explained.
+    noncanonical = 0
+    for seed in range(a.seed, a.seed + a.runs):
+        t, log = generate(work / f"plog-{seed}.itf.json", mbt_gen(a), False, seed, a)
+        explained = t is not None and validate_partial(observe(t), t.workers, t.jobs, f"plog-{seed}", work)[0]
+        noncanonical += t is not None and not canonical(t)
+        escaped += not explained
+        print(f"model outcome log seed {seed}: {'explained' if explained else 'NOT EXPLAINED'}")
+    if not noncanonical:
+        escaped += 1
+        print("model outcome logs: every behavior was already canonical; the control is vacuous")
+    else:
+        print(f"model outcome logs: {noncanonical}/{a.runs} from non-canonical behaviors")
     return int(escaped > 0)
 
 
@@ -504,6 +587,7 @@ def main(argv=None) -> int:
     m, t, c = sub.add_parser("mbt"), sub.add_parser("tv"), sub.add_parser("controls")
     pt = sub.add_parser("ptv")
     pt.add_argument("configs", nargs="+", help="workers:jobs:poison-modulus")
+    lv = sub.add_parser("live")
     cv = sub.add_parser("cover")
     cv.add_argument("goals", nargs="*", help="default: every goal in spec/coverage.qnt")
     cv.add_argument("--samples", type=int, default=5000, help="simulator runs per goal before giving up")
@@ -513,7 +597,7 @@ def main(argv=None) -> int:
         s.add_argument("--runs", type=int, default=20); s.add_argument("--seed", type=int, default=1)
         s.add_argument("--steps", type=int, default=40)
         s.add_argument("--probes", type=int, default=3, help="refusal probes per model step")
-    for s in (m, t, c, cv, pt):
+    for s in (m, t, c, cv, pt, lv):
         s.add_argument("--bin", type=Path, default=ROOT / "build")
         s.add_argument("--work", default=ROOT / "build" / "evidence")
         s.add_argument("--timeout", type=float, default=60)
@@ -535,6 +619,8 @@ def main(argv=None) -> int:
         return report("tv", tv_case, a.configs, a)
     if a.cmd == "ptv":
         return report("ptv", ptv_case, a.configs, a)
+    if a.cmd == "live":
+        return report("live", live_case, LIVE, a)
     if a.cmd == "cover":
         return report("cover", cover_case, a.goals or goals(), a)
     return cmd_controls(a)
