@@ -7,11 +7,11 @@ checked against a [Quint](https://quint-lang.org/) model in both directions:
 |---|---|---|
 | model → solver | **Bounded safety**: compile the pinned Quint source to JSON and check `partition` and `accounting` separately with a hash-verified Apalache/Z3 | No violating model execution was found **within the stated bound**, if the solver completed it |
 | model → code | **MBT**: `quint run --mbt` → ITF → `build/mbt` replays each step through the real supervisor actor and queues, plus **refusal probes** | On generated paths, implementation and model agree on the state (via α) and on which events are enabled |
-| code → model | **Trace validation**: `build/system` runs real contained workers with injected crashes; the supervisor's event log replays in Quint | Each observed live run is a behavior of the model |
+| code → model | **Trace validation**: `build/system` runs real contained workers with injected crashes; the supervisor's event log replays in Quint, with the shell's fairness obligations | Each observed live run is a behavior of the model, dispatches eagerly, and ends settled |
 | code → model, partial | **Partial-log validation**: the same live runs reduced to the monitors' outcomes (Complete, Crash); TLC searches for model behaviors that emit them | Each observed outcome sequence has a model explanation, with Submit, Take and Restart unobserved |
 | model, liveness | **TLC**: `spec/liveness.qnt`, `Fair ⇒ ∀j. submitted(j) ~> done(j)` with finitely many crashes, on both instances | Under the stated fairness the model loses no job forever; each fairness condition is necessary |
 | inside the code | Model invariants `partition`, `accounting` as `assert`s after every step | A violation is a clean abort on the step that causes it |
-| of the checks | **Controls**: 7 code mutants, 3 trace mutants, 3 partial-log mutants, 1 unreachable coverage goal, 5 liveness controls; model outcome logs for the partial-log reduction | Every check above can fail, and the reduction rejects no valid log on the sampled behaviors |
+| of the checks | **Controls**: 7 code mutants, 3 trace mutants, 3 partial-log mutants, 1 unreachable coverage goal, 5 liveness controls, 2 fairness mutants of the shell; model outcome logs for the partial-log reduction | Every check above can fail, and the reduction rejects no valid log on the sampled behaviors |
 
 There is no deductive proof layer. Goose has no Perennial/Rocq path; bounded solver
 checks and tests do not prove an unbounded invariant or implementation refinement. [docs/design.md](docs/design.md) gives the

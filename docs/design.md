@@ -215,6 +215,7 @@ structured `violation` status and a nonempty trace, rather than accepting any no
 | trace: state bit flipped, step dropped, probe answer flipped | Quint replay rejects each |
 | partial log: an outcome repeated, a crash after all work is done, an unknown worker | TLC finds no explaining behavior for any |
 | liveness (`make live`): each fairness condition dropped, none at all, model crash drops the job | TLC finds a violating behavior for each |
+| shell fairness: dispatch deferred after a Complete, RESTART never sent | live replay fails while the safety replay passes |
 | partial-log reduction: outcome logs of unconstrained, non-canonical model behaviors | each must be *accepted* |
 
 A mutant's anchor text must occur exactly once. Otherwise a refactor could silently turn a mutant
@@ -328,15 +329,40 @@ about 20 s). Five controls must each be violated, and are:
 * `unfair`: no fairness at all;
 * a model mutant in which a crash drops the job instead of requeueing it.
 
-Scope: the shell's side is argued from the code, not checked. Live runs do end only when all work
-is done (`make tv` would hang otherwise), which is consistent with the property but does not prove
-it.
+**The shell's side, checked on traces.** Two of the fairness conditions are the shell's own
+obligations, and every live trace (`make tv`) now checks them as model predicates in the replay
+(`to_quint(live=True)`):
+
+* `not(takeEnabled)` holds in the state before every event that is not a Take, and at the end:
+  the supervisor takes its next event from the queue only once no Take is enabled. This *eager
+  dispatch* implies WF(dispatch) on the run.
+* `settled` holds at the end: all submitted work is done, and no worker is held or Down. Every
+  crash was followed by its restart (WF(Restart)), and every Take by its report.
+
+Eager dispatch is the same as one Take per event. An event adds at most one idle worker or one
+ready job, so after eager dispatch at most one Take is ever enabled. A "one Take per event" mutant
+is therefore equivalent to the original and is not a control.
+
+Two shell mutants stay safe but break an obligation. `make controls` counts one as caught only on
+a run that ends, passes the safety replay and fails the live one, so a hang never counts:
+
+| Fairness mutant | Breaks | Caught on |
+|---|---|---|
+| `dispatch-deferred-after-complete`: after a Complete, skip dispatch while another worker is busy | eager dispatch | 3:9:1, 4:12:3 (15/15 repeated runs) |
+| `restart-never-sent`: no RESTART self-message for a crash | `settled` (a Down worker at the end) | 3:9:4, 4:12:4 (10/10) |
+
+Each mutant runs on configurations where it terminates. Forgetting dispatch outright, or
+restarts where crashes reach the worker count, makes runs hang, and so do the first attempts
+`dispatch-skipped-after-complete` and `stops-before-restarts`. The second of those never even
+fired: the self-sent RESTART always overtook the last completion.
+
+Scope: the worker's termination (WF(Complete)) remains the job's obligation, and the crash budget
+the environment's. The trace checks cover the runs that were made, not all schedules.
 
 ## Next
 
 The earlier lists are done: ownership at dispatch (assumption 1), targeted coverage,
-partial-log validation, liveness, and the empirical check of the reduction. Open directions:
+partial-log validation, liveness, the empirical check of the reduction, and trace checks of
+the shell's fairness. Open directions:
 
-* Check the shell's fairness rather than argue it: for example, a trace property that no event
-  is processed while a Take is enabled and not yet committed.
 * Per-job crash budgets in place of a global one, closer to "finitely many crashes per job".

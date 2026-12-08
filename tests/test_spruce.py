@@ -66,6 +66,14 @@ class Quint(unittest.TestCase):
                       "then(expect(Submit(2), alpha == [0, 0, -1, -1, 0, 0, 1] and inv), "
                       "expect(Take(0, 2), alpha == [0, 0, 2, -1, 0, 0, 2] and inv)))", q)
 
+    def test_live_replay_adds_fairness_obligations(self):
+        q = spruce.to_quint(T, "../spec/supervisor", live=True)
+        self.assertIn("expect(init, alpha == [0, 0, -1, -1, 0, 0, 0] and inv and not(takeEnabled))", q)
+        self.assertIn("expect(Submit(2), alpha == [0, 0, -1, -1, 0, 0, 1] and inv), ", q)  # a Take follows
+        self.assertIn("expect(Take(0, 2), alpha == [0, 0, 2, -1, 0, 0, 2] and inv and not(takeEnabled) "
+                      "and settled)", q)
+        self.assertNotIn("takeEnabled", spruce.to_quint(T, "../spec/supervisor"))
+
     def test_probes_attach_to_previous_state(self):
         p = spruce.PROBE
         t = spruce.Trace(2, 3, ((p + 1, 0, 2, 0), (0, -1, 2, 1), (p + 0, -1, 2, 0), (p + 1, 1, 2, 1)),

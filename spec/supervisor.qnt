@@ -122,6 +122,12 @@ module supervisor {
 
   val inv: bool = partition and accounting
 
+  // ---- shell obligations, checked on live traces (docs/design.md, "Liveness") --
+  // Eager dispatch: the shell takes its next event only once no Take is enabled.
+  val takeEnabled: bool = WORKERS.exists(w => JOBS.exists(j => canTake(w, j)))
+  // A live run ends settled: all submitted work done, no worker held or Down.
+  val settled: bool = done == submitted and WORKERS.forall(w => slot.get(w) == Idle)
+
   // ---- vacuity witnesses: each must be VIOLATED by a bounded run -----------
   val neverRestarts: bool = restarts == 0
   val neverAllDone: bool = done != JOBS
