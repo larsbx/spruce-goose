@@ -9,6 +9,7 @@
   ptv      partial-log trace validation: outcomes only, TLC solves for the rest
   cover    one targeted MBT trace per coverage goal (spec/coverage.qnt); unreached fails
   controls mutate code and traces; every mutant must be detected
+  witnesses require real simulation counterexamples, not just a nonzero exit
 
 The wire codec mirrors src/wire.goose. Alpha is defined once on each side
 (spec `alpha`, Goose `alpha`); this file never computes it.
@@ -270,9 +271,42 @@ def validate_partial(obs, workers: int, jobs: int, name: str, work: Path) -> tup
 
 # ---- pipelines ----------------------------------------------------------------
 
-def quint(*args: str) -> subprocess.CompletedProcess:
+def quint(*args: str, timeout=None) -> subprocess.CompletedProcess:
     return subprocess.run(["npx", "--no-install", "quint", *args], cwd=SPEC,
-                          capture_output=True, text=True)
+                          capture_output=True, text=True, timeout=timeout)
+
+
+def classify_witness(code, result):
+    """Quint's structured simulation result must attest to the violation."""
+    if not isinstance(result, dict) or result.get("stage") != "running" or result.get("errors") != []:
+        return "infrastructure-failure"
+    if (code == 1 and result.get("status") == "violation" and
+            isinstance(result.get("trace"), list) and result["trace"]):
+        return "violated"
+    if code == 0 and result.get("status") == "ok":
+        return "not-violated"
+    return "infrastructure-failure"
+
+
+def cmd_witnesses(a):
+    work = Path(a.work).resolve() / "witnesses"
+    work.mkdir(parents=True, exist_ok=True)
+    directory = Path(tempfile.mkdtemp(prefix="simulation-", dir=work))
+    statuses = []
+    for witness in ("neverRestarts", "neverAllDone"):
+        output = directory / f"{witness}.json"
+        result = {"witness": witness, "status": "infrastructure-failure"}
+        try:
+            r = quint("run", "instances.qnt", "--main=small", f"--invariant={witness}",
+                      "--max-steps=40", "--max-samples=3000", "--seed=1", f"--out={output}", timeout=120)
+            (directory / f"{witness}.log").write_text(r.stdout + r.stderr)
+            result.update(exit_code=r.returncode, status=classify_witness(r.returncode, json.loads(output.read_text())))
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            result["reason"] = str(error)
+        (directory / f"{witness}.result.json").write_text(json.dumps(result, indent=2) + "\n")
+        statuses.append(result["status"])
+        print(f"vacuity witness {witness}: {result['status']} — {directory}")
+    return 2 if "infrastructure-failure" in statuses else int(any(s != "violated" for s in statuses))
 
 
 def validate(trace_path: Path, work: Path) -> tuple[bool, str]:
@@ -465,6 +499,8 @@ def main(argv=None) -> int:
     i.add_argument("--probes", type=int, default=0); i.add_argument("--seed", type=int, default=0)
     q = sub.add_parser("quint"); q.add_argument("trace"); q.add_argument("out")
     bd = sub.add_parser("build"); bd.add_argument("root", type=Path); bd.add_argument("out", type=Path)
+    w = sub.add_parser("witnesses")
+    w.add_argument("--work", default=ROOT / "build" / "evidence")
     m, t, c = sub.add_parser("mbt"), sub.add_parser("tv"), sub.add_parser("controls")
     pt = sub.add_parser("ptv")
     pt.add_argument("configs", nargs="+", help="workers:jobs:poison-modulus")
@@ -491,6 +527,8 @@ def main(argv=None) -> int:
     if a.cmd == "build":
         build(a.root, a.out)
         return 0
+    if a.cmd == "witnesses":
+        return cmd_witnesses(a)
     if a.cmd == "mbt":
         return report("mbt seed", mbt_case, range(a.seed, a.seed + a.runs), a)
     if a.cmd == "tv":

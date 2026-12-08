@@ -1,11 +1,10 @@
 #!/usr/bin/env python3
-"""Install the tools Quint would otherwise download, from pinned, hash-verified URLs.
+"""Install Quint's Rust evaluator from a pinned, hash-verified URL.
 
-Quint fetches its Rust evaluator through the unauthenticated GitHub API (rate
-limited on shared CI runners) and unpacks Apalache with node `tar`, which is
-overridden to 8.x in spec/package.json because 7.x carries security advisories
-and 8.x breaks Quint's unpack call. Quint uses an install it finds in place, so
-pre-installing both means neither download path ever runs.
+Quint fetches its evaluator through the unauthenticated GitHub API, which is
+rate limited on shared CI runners, and uses an install it finds in place, so
+pre-installing it means that download never runs. Apalache, which Quint would
+unpack with node `tar`, has its own verified installer: tools/fetch_apalache.py.
 
 Each archive is checked against spec/quint-tools.json before extraction, and
 unpacked with the system `tar` into $QUINT_HOME (default ~/.quint), exactly
@@ -55,7 +54,7 @@ def host() -> str:
 
 
 def asset(t: dict, where: str) -> dict | None:
-    return t["assets"].get(where) or t["assets"].get("any")
+    return t["assets"].get(where)
 
 
 def install(name: str, t: dict, home: Path, where: str) -> str:

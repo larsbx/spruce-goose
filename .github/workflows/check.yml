@@ -45,13 +45,14 @@ jobs:
         if: steps.goose.outputs.cache-hit != 'true'
         run: sh tools/build_goose.sh "$(realpath -m "$GITHUB_WORKSPACE/../goose")"
 
-      # Evaluator and Apalache, keyed on their pins. make check (quint-tools)
-      # verifies the markers and installs from the pinned URLs on a miss.
+      # Evaluator and Apalache, keyed on their pins. make check reverifies a
+      # restored cache (quint-tools markers, fetch-apalache's full manifest) and
+      # installs from the pinned URLs on a miss.
       - name: Cache Quint tools
         uses: actions/cache@v4
         with:
           path: ~/.quint
-          key: quint-tools-${{ runner.os }}-${{ hashFiles('spec/quint-tools.json') }}
+          key: quint-tools-${{ runner.os }}-${{ hashFiles('spec/quint-tools.json', 'spec/apalache-pin.json') }}
 
       - name: make check
         run: make check
@@ -64,5 +65,45 @@ jobs:
           path: |
             build/evidence/
             !build/evidence/controls/*/build/
+          if-no-files-found: ignore
+          retention-days: 14
+
+  # Separate from the compiler/evaluator/runtime verification above.
+  # The verified installer is the only Apalache acquisition path.
+  solver:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: spec/package-lock.json
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Install locked Quint
+        run: cd spec && npm ci --ignore-scripts --no-audit --no-fund
+
+      - name: Install verified Apalache and run bounded solver checks
+        env:
+          QUINT_HOME: ${{ runner.temp }}/spruce-quint-solver
+        run: make solver
+
+      - name: Upload solver evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: solver-evidence
+          path: build/evidence/solver/
           if-no-files-found: ignore
           retention-days: 14

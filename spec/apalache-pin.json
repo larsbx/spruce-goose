@@ -1,0 +1,30 @@
+{
+  "quint_version": "0.33.1",
+  "version": "0.62.4",
+  "url": "https://github.com/apalache-mc/apalache/releases/download/v0.62.4/apalache.tgz",
+  "archive_size": 192038403,
+  "archive_sha256": "8ac8488422c30d552735bae11b92a2d014d8e02e8608702acc08f9a2d8a9abb2",
+  "files": {
+    "LICENSE": {
+      "size": 11945,
+      "sha256": "2dd033a9407b570f58ba4efe7c726f0eb734f3b3fa184d3cc056048883cfe495",
+      "mode": "0644"
+    },
+    "bin/apalache-mc": {
+      "size": 3388,
+      "sha256": "f8d4643705369d0642d9345a479e7cc8b7929710dc966e7f9a374bf03e526fe4",
+      "mode": "0755"
+    },
+    "bin/apalache-mc.bat": {
+      "size": 1649,
+      "sha256": "9f12f3a64a9c388435af2bf50f16de5b3cb06b61cd12425a88c952d09ccad14b",
+      "mode": "0755"
+    },
+    "lib/apalache.jar": {
+      "size": 197019382,
+      "sha256": "e5223915507b65cc5f1638bd037ede60f8a4fc1644aff46355779f9b05df9262",
+      "mode": "0644"
+    }
+  },
+  "note": "2026-12-06: exact apalache.tgz asset 633378609. Archive SHA-256 agrees with the GitHub release metadata and release sha256sum.txt; inner hashes and lengths were computed from the matching archive. Version must agree with DEFAULT_APALACHE_VERSION_TAG of the locked Quint."
+}
