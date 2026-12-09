@@ -393,6 +393,20 @@ restarts where crashes reach the worker count, makes runs hang, and so do the fi
 `dispatch-skipped-after-complete` and `stops-before-restarts`. The second of those never even
 fired: the self-sent RESTART always overtook the last completion.
 
+**Larger instances (`make live-large`, opt-in).** `live` also holds on three instances that are
+too slow for `make check`. The cost grows with the number of crash patterns, not only with
+size:
+
+| Instance | Budget per job | Distinct states | Time |
+|---|---|---|---|
+| 3 workers × 5 jobs (`make live`) | 1 | 156,153 | ~45 s |
+| 4 workers × 5 jobs | 1 | 508,329 | ~3.5 min |
+| 3 workers × 5 jobs | 2 | 998,103 | ~5 min |
+| 3 workers × 6 jobs | 1 | 1,083,313 | ~8.5 min |
+
+The controls run on the small instance only. They show that the check can fail, and that does
+not depend on size.
+
 Scope: the worker's termination (WF(Complete)) remains the job's obligation, and the per-job crash
 budget the environment's. The trace checks cover the runs that were made, not all schedules.
 
@@ -400,7 +414,9 @@ budget the environment's. The trace checks cover the runs that were made, not al
 
 The earlier lists are done: ownership at dispatch (assumption 1), targeted coverage,
 partial-log validation, liveness with per-job crash budgets, the empirical check of the
-reduction, and trace checks of the shell's fairness. Open directions:
+reduction, trace checks of the shell's fairness, assumption 2 checked on traces, and larger
+liveness instances (`make live-large`). Nothing is outstanding.
 
-* Larger liveness instances. Medium already takes about 45 s, and TLC's symmetry reduction is
-  unsound for liveness, so growing past 3 × 5 is a question of time budget, not method.
+Beyond `make live-large`, larger instances need either more time or a different method. TLC's
+symmetry reduction is unsound for liveness, and a parametric argument over any number of workers
+and jobs would be a proof, which is out of scope here.

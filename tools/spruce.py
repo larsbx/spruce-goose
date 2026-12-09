@@ -7,7 +7,8 @@
   mbt      generate, replay through build/mbt with probes, validate; per seed
   tv       run build/system, validate its trace; per configuration
   ptv      partial-log trace validation: outcomes only, TLC solves for the rest
-  live     liveness under fairness (spec/liveness.qnt) with TLC, plus its controls
+  live     liveness under fairness (spec/liveness.qnt) with TLC, plus its controls;
+           --large: the opt-in larger instances
   cover    one targeted MBT trace per coverage goal (spec/coverage.qnt); unreached fails
   controls mutate code and traces; every mutant must be detected
   witnesses require real simulation counterexamples, not just a nonzero exit
@@ -314,9 +315,16 @@ LIVE = {
      ("ready' = ready.union(Set(held(slot.get(w)))),", "ready' = ready,")),
 }
 
+# Opt-in (`make live-large`): the property only, on instances that take minutes each.
+LIVE_LARGE = {
+    "4 workers, 5 jobs, budget 1": ("live4w5j", "live", True, None),
+    "3 workers, 6 jobs, budget 1": ("live3w6j", "live", True, None),
+    "3 workers, 5 jobs, budget 2": ("live3w5jB2", "live", True, None),
+}
+
 
 def live_case(label: str, a, bin_dir: Path, work: Path) -> tuple[bool, str]:
-    main, prop, holds, mutant = LIVE[label]
+    main, prop, holds, mutant = {**LIVE, **LIVE_LARGE}[label]
     spec = SPEC / "liveness.qnt"
     if mutant:
         src = (SPEC / "supervisor.qnt").read_text()
@@ -625,6 +633,7 @@ def main(argv=None) -> int:
     pt = sub.add_parser("ptv")
     pt.add_argument("configs", nargs="+", help="workers:jobs:poison-modulus")
     lv = sub.add_parser("live")
+    lv.add_argument("--large", action="store_true", help="the opt-in larger instances instead")
     cv = sub.add_parser("cover")
     cv.add_argument("goals", nargs="*", help="default: every goal in spec/coverage.qnt")
     cv.add_argument("--samples", type=int, default=5000, help="simulator runs per goal before giving up")
@@ -657,7 +666,7 @@ def main(argv=None) -> int:
     if a.cmd == "ptv":
         return report("ptv", ptv_case, a.configs, a)
     if a.cmd == "live":
-        return report("live", live_case, LIVE, a)
+        return report("live", live_case, LIVE_LARGE if a.large else LIVE, a)
     if a.cmd == "cover":
         return report("cover", cover_case, a.goals or goals(), a)
     return cmd_controls(a)

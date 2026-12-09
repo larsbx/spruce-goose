@@ -5,7 +5,7 @@ export CC ?= gcc
 QUINT = cd spec && npx --no-install quint
 SRC = $(wildcard src/*.goose)
 
-.PHONY: all quint-tools quint-tools-test fetch-apalache spec verify live build unit mbt cover tv ptv controls check clean \
+.PHONY: all quint-tools quint-tools-test fetch-apalache spec verify live live-large build unit mbt cover tv ptv controls check clean \
         solver solver-partition solver-accounting solver-controls
 
 all: check
@@ -53,6 +53,10 @@ verify: quint-tools fetch-apalache
 # fairness condition dropped, and a model mutant, must break it.
 live: quint-tools fetch-apalache
 	python3 tools/spruce.py live
+
+# Opt-in, not in check: three larger instances, about 17 minutes in total.
+live-large: quint-tools fetch-apalache
+	python3 tools/spruce.py live --large
 
 # Independent bounded SMT checks (tools/check_apalache.py), offline/cache-only.
 solver-partition: fetch-apalache

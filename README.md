@@ -57,6 +57,7 @@ export GOOSE=/abs/path/goose/build/goose
 make spec       # typecheck, 11 unit runs, bounded simulation of inv, vacuity witnesses
 make verify     # Apalache bounded model checking: inv to depth 8, restart witness reachable
 make live       # TLC: under fairness every submitted job is eventually done; 5 controls must fail
+make live-large # opt-in: the same property on 4w×5j, 3w×6j and 3w×5j with budget 2 (~17 min)
 make quint-tools-test  # offline evaluator cache-integrity controls
 make unit       # Python bridge and integrity/solver tests + Goose core tests
 make mbt        # 30 seeds (small and medium instances), 3 probes per model step
