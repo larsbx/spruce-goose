@@ -242,6 +242,9 @@ structured `violation` status and a nonempty trace, rather than accepting any no
 | `outcome-from-wrong-worker` (shell) | live refusal: `Complete(0, j)` while worker 0 holds another job |
 | trace: state bit flipped, step dropped, probe answer flipped | Quint replay rejects each |
 | partial log: an outcome repeated, a crash after all work is done, an unknown worker | TLC finds no explaining behavior for any |
+| liveness (`make live`): each fairness condition dropped, none at all, model crash drops the job | TLC finds a violating behavior for each |
+| shell fairness: dispatch deferred after a Complete, RESTART never sent | live replay fails while the safety replay passes |
+| partial-log reduction: outcome logs of unconstrained, non-canonical model behaviors | each must be *accepted* |
 
 A mutant's anchor text must occur exactly once. Otherwise a refactor could silently turn a mutant
 back into the unmutated program.
@@ -318,12 +321,76 @@ That is the check an operator could run on a deployed pool that logs only result
 bounded by the observation, so a log that drops a Take but keeps every outcome is still explained,
 whereas the full-state replay (`step-dropped`) catches it.
 
+**Completeness, empirically.** `make controls` also generates unconstrained model behaviors
+(`quint run --mbt`), whose hidden steps fall in arbitrary order, projects each to its outcome log,
+and requires every log to be explained. It also requires at least one of those behaviors to be
+non-canonical (`canonical` in `tools/spruce.py`), so the control cannot pass vacuously. On the
+first run, all 12 sampled behaviors (6 small, 6 medium) were non-canonical and every log was
+explained.
+
+## Liveness
+
+Safety says no job is ever in two places; it does not say a job is ever done. `spec/liveness.qnt`
+states the progress property and the assumptions it needs, and TLC checks it exhaustively:
+
+    live  ≜  Fair ⇒ ∀ j ∈ JOBS. submitted(j) ~> done(j)
+    Fair  ≜  WF(dispatch) ∧ ∀ w. WF(Complete(w, ·)) ∧ ∀ w. WF(Restart(w))
+
+**Assumptions, and who discharges them.**
+
+| Assumption | In the model | In the shell |
+|---|---|---|
+| Finitely many crashes | crash budget `B` (2 small, 3 medium); the only change to `step` | an environment assumption: a job that crashes its worker forever is never done |
+| WF(dispatch) | some Take happens while one stays enabled | stronger: `next_take` runs after every event until no Take is enabled |
+| WF(Complete(w, ·)) | a busy worker eventually reports | the worker terminates (a job's own obligation); the monitor's `thread_wait` turns any end into exactly one report |
+| WF(Restart(w)) | a Down worker is eventually restarted | every committed CRASH self-sends RESTART |
+
+Quint's TLC configuration has `INIT` and `NEXT` but no `SPECIFICATION`, so the fairness has to
+appear as the antecedent of the property rather than in the spec. That is the same thing for
+checking, and it keeps every assumption visible in one formula.
+
+**Results.** `live` holds on small (526 distinct states, complete) and medium (32,890 states,
+about 20 s). Five controls must each be violated, and are:
+
+* `withoutDispatch`, `withoutReports`, `withoutRestarts`: dropping any one fairness condition
+  allows a behavior that stutters with a job pending, so every condition is necessary;
+* `unfair`: no fairness at all;
+* a model mutant in which a crash drops the job instead of requeueing it.
+
+**The shell's side, checked on traces.** Two of the fairness conditions are the shell's own
+obligations, and every live trace (`make tv`) now checks them as model predicates in the replay
+(`to_quint(live=True)`):
+
+* `not(takeEnabled)` holds in the state before every event that is not a Take, and at the end:
+  the supervisor takes its next event from the queue only once no Take is enabled. This *eager
+  dispatch* implies WF(dispatch) on the run.
+* `settled` holds at the end: all submitted work is done, and no worker is held or Down. Every
+  crash was followed by its restart (WF(Restart)), and every Take by its report.
+
+Eager dispatch is the same as one Take per event. An event adds at most one idle worker or one
+ready job, so after eager dispatch at most one Take is ever enabled. A "one Take per event" mutant
+is therefore equivalent to the original and is not a control.
+
+Two shell mutants stay safe but break an obligation. `make controls` counts one as caught only on
+a run that ends, passes the safety replay and fails the live one, so a hang never counts:
+
+| Fairness mutant | Breaks | Caught on |
+|---|---|---|
+| `dispatch-deferred-after-complete`: after a Complete, skip dispatch while another worker is busy | eager dispatch | 3:9:1, 4:12:3 (15/15 repeated runs) |
+| `restart-never-sent`: no RESTART self-message for a crash | `settled` (a Down worker at the end) | 3:9:4, 4:12:4 (10/10) |
+
+Each mutant runs on configurations where it terminates. Forgetting dispatch outright, or
+restarts where crashes reach the worker count, makes runs hang, and so do the first attempts
+`dispatch-skipped-after-complete` and `stops-before-restarts`. The second of those never even
+fired: the self-sent RESTART always overtook the last completion.
+
+Scope: the worker's termination (WF(Complete)) remains the job's obligation, and the crash budget
+the environment's. The trace checks cover the runs that were made, not all schedules.
+
 ## Next
 
-All three items from the earlier list are done: ownership at dispatch (assumption 1),
-targeted coverage, and partial-log validation. Open directions:
+The earlier lists are done: ownership at dispatch (assumption 1), targeted coverage,
+partial-log validation, liveness, the empirical check of the reduction, and trace checks of
+the shell's fairness. Open directions:
 
-* Liveness. Every job submitted is eventually done under fair dispatch and finitely many crashes
-  per job. This needs a temporal property (TLC) and a fairness assumption on the shell.
-* A partial-log control that is valid only via a non-canonical order, to witness the reduction's
-  completeness empirically as well as by argument.
+* Per-job crash budgets in place of a global one, closer to "finitely many crashes per job".

@@ -1,4 +1,5 @@
 import sys
+import subprocess
 import unittest
 from pathlib import Path
 
@@ -65,6 +66,14 @@ class Quint(unittest.TestCase):
                       "then(expect(Submit(2), alpha == [0, 0, -1, -1, 0, 0, 1] and inv), "
                       "expect(Take(0, 2), alpha == [0, 0, 2, -1, 0, 0, 2] and inv)))", q)
 
+    def test_live_replay_adds_fairness_obligations(self):
+        q = spruce.to_quint(T, "../spec/supervisor", live=True)
+        self.assertIn("expect(init, alpha == [0, 0, -1, -1, 0, 0, 0] and inv and not(takeEnabled))", q)
+        self.assertIn("expect(Submit(2), alpha == [0, 0, -1, -1, 0, 0, 1] and inv), ", q)  # a Take follows
+        self.assertIn("expect(Take(0, 2), alpha == [0, 0, 2, -1, 0, 0, 2] and inv and not(takeEnabled) "
+                      "and settled)", q)
+        self.assertNotIn("takeEnabled", spruce.to_quint(T, "../spec/supervisor"))
+
     def test_probes_attach_to_previous_state(self):
         p = spruce.PROBE
         t = spruce.Trace(2, 3, ((p + 1, 0, 2, 0), (0, -1, 2, 1), (p + 0, -1, 2, 0), (p + 1, 1, 2, 1)),
@@ -107,6 +116,14 @@ class Partial(unittest.TestCase):
         self.assertIn("all { primed, expected(2, w, j), Complete(w, j), idx' = idx + 1 }", q)
         self.assertIn("all { primed, focus(w), Take(w, j), idx' = idx }", q)
 
+    def test_canonical_order(self):
+        T = lambda *steps: spruce.Trace(2, 2, tuple((k, w, j, 1) for k, w, j in steps), ())
+        self.assertTrue(spruce.canonical(T((0, -1, 0), (0, -1, 1), (1, 0, 0), (2, 0, 0), (1, 1, 1), (3, 1, -1))))
+        self.assertFalse(spruce.canonical(T((0, -1, 0), (1, 0, 0), (0, -1, 1), (2, 0, 0))))   # late Submit
+        self.assertFalse(spruce.canonical(T((0, -1, 0), (0, -1, 1), (1, 0, 0), (1, 1, 1),
+                                            (2, 1, 1), (2, 0, 0))))                     # early Take on 0
+        self.assertFalse(spruce.canonical(T((0, -1, 0), (1, 0, 0))))                    # dangling Take
+
     def test_mutants(self):
         m = spruce.partial_mutants([(3, 0, -1), (2, 1, 1)], 2)
         self.assertEqual(m["completed-twice"][-1], (2, 1, 1))
@@ -121,6 +138,22 @@ class Coverage(unittest.TestCase):
         text = (spruce.SPEC / "coverage.qnt").read_text()
         for goal in g:
             self.assertIn(f"val {goal}: bool =", text)
+
+class Tlc(unittest.TestCase):
+    def verdict(self, code, out):
+        real = spruce.quint
+        spruce.quint = lambda *a, **k: subprocess.CompletedProcess(a, code, out, "")
+        try:
+            return spruce.tlc("x.qnt")[0]
+        finally:
+            spruce.quint = real
+
+    def test_verdicts(self):
+        self.assertTrue(self.verdict(1, "[violation] Found an issue (9ms).\nerror: found a counterexample"))
+        self.assertFalse(self.verdict(0, "[ok] No violation found (9ms)."))
+        self.assertIsNone(self.verdict(1, "error: Apalache JAR not found"))
+        self.assertIsNone(self.verdict(0, "[violation] Found an issue"))       # inconsistent exit code
+
 
 class Witnesses(unittest.TestCase):
     def test_requires_structured_violation_and_trace(self):
