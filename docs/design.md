@@ -77,7 +77,10 @@ The tree nests only ⌈log₂ n⌉ deep.
    reports `COMPLETE` only then. Work with external effects would need those effects to be
    idempotent, because a crash after an effect re-runs the job (at-least-once).
 2. **The model ends when the work does.** The live supervisor stops once every job is done and no
-   restart is pending; process exit is outside the model.
+   restart is pending. Since the shell-fairness checks, this is **checked on every live trace**
+   rather than assumed: the replay requires `settled` in the final state (all submitted work
+   done, no worker held or Down), so a run cannot end early, and a run that does not end times out
+   and fails `make tv`. Process exit after the supervisor stops is still outside the model.
 
 An earlier design had long-lived workers pulling from a shared `Assign` queue and reporting
 `TAKE` themselves. A worker that died between dequeuing and reporting lost its job silently, and
