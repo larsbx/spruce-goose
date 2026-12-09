@@ -340,7 +340,7 @@ states the progress property and the assumptions it needs, and TLC checks it exh
 
 | Assumption | In the model | In the shell |
 |---|---|---|
-| Finitely many crashes | crash budget `B` (2 small, 3 medium); the only change to `step` | an environment assumption: a job that crashes its worker forever is never done |
+| Finitely many crashes per job | each job may crash its worker at most `B` times (2 small, 1 medium), counted in `jobCrashes` beside the model; the only change to `step` | an environment assumption: a job that crashes its worker forever is never done. The fault injection meets it with `B` = 1: a poisoned job crashes on its first attempt only |
 | WF(dispatch) | some Take happens while one stays enabled | stronger: `next_take` runs after every event until no Take is enabled |
 | WF(Complete(w, ·)) | a busy worker eventually reports | the worker terminates (a job's own obligation); the monitor's `thread_wait` turns any end into exactly one report |
 | WF(Restart(w)) | a Down worker is eventually restarted | every committed CRASH self-sends RESTART |
@@ -349,8 +349,14 @@ Quint's TLC configuration has `INIT` and `NEXT` but no `SPECIFICATION`, so the f
 appear as the antecedent of the property rather than in the spec. That is the same thing for
 checking, and it keeps every assumption visible in one formula.
 
-**Results.** `live` holds on small (526 distinct states, complete) and medium (32,890 states,
-about 20 s). Five controls must each be violated, and are:
+The budget is per job, not global, so it admits every behavior in which each job crashes up to
+`B` times, including all jobs crashing at once. An earlier global budget (at most `B` crashes in
+total) checked a strictly smaller set of behaviors. The fairness actions (`dispatch`, `report`,
+`restart`) leave `jobCrashes` unchanged, as their steps in `liveStep` do; TLC requires `WF_vars(A)`
+to fix every variable in `vars`.
+
+**Results.** `live` holds on small (3,254 distinct states, complete) and medium (156,153 states,
+about 45 s). Five controls must each be violated, and are:
 
 * `withoutDispatch`, `withoutReports`, `withoutRestarts`: dropping any one fairness condition
   allows a behavior that stutters with a job pending, so every condition is necessary;
@@ -384,13 +390,14 @@ restarts where crashes reach the worker count, makes runs hang, and so do the fi
 `dispatch-skipped-after-complete` and `stops-before-restarts`. The second of those never even
 fired: the self-sent RESTART always overtook the last completion.
 
-Scope: the worker's termination (WF(Complete)) remains the job's obligation, and the crash budget
-the environment's. The trace checks cover the runs that were made, not all schedules.
+Scope: the worker's termination (WF(Complete)) remains the job's obligation, and the per-job crash
+budget the environment's. The trace checks cover the runs that were made, not all schedules.
 
 ## Next
 
 The earlier lists are done: ownership at dispatch (assumption 1), targeted coverage,
-partial-log validation, liveness, the empirical check of the reduction, and trace checks of
-the shell's fairness. Open directions:
+partial-log validation, liveness with per-job crash budgets, the empirical check of the
+reduction, and trace checks of the shell's fairness. Open directions:
 
-* Per-job crash budgets in place of a global one, closer to "finitely many crashes per job".
+* Larger liveness instances. Medium already takes about 45 s, and TLC's symmetry reduction is
+  unsound for liveness, so growing past 3 × 5 is a question of time budget, not method.
