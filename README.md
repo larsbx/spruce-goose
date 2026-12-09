@@ -33,15 +33,21 @@ architecture, the α mapping, the assumptions, and what has been found so far.
 | `src/core_test.goose` | Core unit tests, mirroring `supervisor_test.qnt` |
 | `tools/spruce.py` | Bridge: build, ITF→steps, trace→Quint replay, `mbt`/`tv`/`controls` |
 | `tests/test_spruce.py` | Bridge and simulation-witness tests (codec, ITF, replay generation) |
+| `spec/quint-tools.json`, `tools/quint_tools.py` | Per-platform evaluator archive and installed-tree authentication |
+| `tests/test_quint_tools.py` | Offline evaluator cache-integrity and platform-selection controls |
 | `spec/apalache-pin.json`, `tools/fetch_apalache.py` | Release and complete installed-file manifest; verified acquisition and cache checks |
 | `tools/check_apalache.py`, `tests/test_apalache.py` | Independent bounded SMT checks, controls and evidence-classifier tests |
 
 ## Run
 
 You need Python 3.11+, gcc, cmake, and Node 22+. Quint 0.33.1 is pinned in
-`spec/package-lock.json`. Quint never downloads its tools itself:
-the Rust evaluator comes from `tools/quint_tools.py` (per-platform pins in `spec/quint-tools.json`),
-and Apalache, with the TLC it ships, from `tools/fetch_apalache.py` (`spec/apalache-pin.json`).
+`spec/package-lock.json`. For pinned platforms the Rust evaluator comes from
+`tools/quint_tools.py` (per-platform pins in `spec/quint-tools.json`), and Apalache,
+with the TLC it ships, from `tools/fetch_apalache.py` (`spec/apalache-pin.json`).
+Both authenticate their complete installed trees before use. The evaluator repairs
+a mismatched tree only from a hash-verified archive and authenticated stage;
+Apalache retains its stricter refusal of damaged caches. The evaluator's
+`QUINT_HOME`, if set, must be absolute, without `..`, and an ordinary directory.
 `make verify`, `ptv`, `controls` and `solver` need Java 21+.
 
 ```sh
@@ -51,7 +57,8 @@ export GOOSE=/abs/path/goose/build/goose
 make spec       # typecheck, 11 unit runs, bounded simulation of inv, vacuity witnesses
 make verify     # Apalache bounded model checking: inv to depth 8, restart witness reachable
 make live       # TLC: under fairness every submitted job is eventually done; 5 controls must fail
-make unit       # bridge tests + Goose core tests
+make quint-tools-test  # offline evaluator cache-integrity controls
+make unit       # Python bridge and integrity/solver tests + Goose core tests
 make mbt        # 30 seeds (small and medium instances), 3 probes per model step
 make cover      # one targeted MBT trace per coverage goal (spec/coverage.qnt); unreached fails
 make tv         # live runs: 1w×1j … 16w×64j, poison moduli 0–4 (1: every first attempt crashes)
@@ -104,4 +111,4 @@ Artifacts go to `build/evidence/`: the ITF, the steps, the traces, and the gener
 CI (`.github/workflows/check.yml`) runs `make check` on every push to `main` and every PR,
 using a compiler built by `tools/build_goose.sh` and cached by its pin. It uploads `build/evidence/`.
 A separate Java 21 solver job runs `make solver` and uploads its evidence even on failure;
-neither job runs Quint's automatic Apalache acquisition. To rerun one failing replay, use `cd spec && npx quint test ../build/evidence/<name>_replay.qnt`.
+neither job runs Quint's automatic Apalache acquisition. To rerun one failing replay, use `make quint-tools && cd spec && npx --no-install quint test ../build/evidence/<name>_replay.qnt`.

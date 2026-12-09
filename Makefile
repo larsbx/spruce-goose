@@ -5,7 +5,7 @@ export CC ?= gcc
 QUINT = cd spec && npx --no-install quint
 SRC = $(wildcard src/*.goose)
 
-.PHONY: all quint-tools fetch-apalache spec verify live build unit mbt cover tv ptv controls check clean \
+.PHONY: all quint-tools quint-tools-test fetch-apalache spec verify live build unit mbt cover tv ptv controls check clean \
         solver solver-partition solver-accounting solver-controls
 
 all: check
@@ -14,9 +14,14 @@ spec/node_modules: spec/package.json spec/package-lock.json
 	cd spec && npm ci --ignore-scripts --no-audit --no-fund
 
 # Quint's Rust evaluator for this platform, pinned and hash-verified, so Quint
-# never downloads it itself (see tools/quint_tools.py). A no-op once installed.
+# never downloads it itself on pinned hosts. Every cache reuse authenticates
+# the complete installed tree against checked-in pins; mismatches are repaired.
 quint-tools: spec/node_modules
 	python3 tools/quint_tools.py
+
+# Offline evaluator cache-integrity controls (also included in unit).
+quint-tools-test:
+	python3 -m unittest discover -s tests -p test_quint_tools.py -v
 
 # Apalache (and the TLC it ships), from its verified installer: the only
 # Apalache acquisition path, never Quint's own download (node tar).
@@ -71,7 +76,7 @@ unit: build/core_test
 	python3 -m unittest discover -s tests -v
 	build/core_test
 
-mbt: build/mbt spec/node_modules
+mbt: build/mbt quint-tools
 	python3 tools/spruce.py mbt --instance=small  --jobs=3 --runs=10 --seed=1  --steps=30
 	python3 tools/spruce.py mbt --instance=medium --jobs=5 --runs=20 --seed=100 --steps=60
 
@@ -79,7 +84,7 @@ mbt: build/mbt spec/node_modules
 cover: build/mbt quint-tools
 	python3 tools/spruce.py cover --instance=medium --jobs=5 --steps=100
 
-tv: build/system spec/node_modules
+tv: build/system quint-tools
 	python3 tools/spruce.py tv 1:1:0 1:5:1 2:3:2 3:5:2 4:12:3 8:40:4 16:64:2
 
 # The same live runs, seen only through their outcomes: TLC must find the hidden steps.

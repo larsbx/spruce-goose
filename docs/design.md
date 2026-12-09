@@ -117,7 +117,7 @@ first accepted, then removed as follows.
 * **Override.** `spec/package.json` sets `"overrides": { "tar": "8.1.3" }`, and `npm audit` is
   clean. But Quint's only use of `tar`, `pipeline(res.body, tar.extract({ … }))` when it unpacks a
   downloaded Apalache, fails under 8.x with `ERR_MISSING_ARGS`.
-* **Quint never runs that code.** `fetchApalache` uses an existing
+* **Pinned Make targets avoid that download path.** `fetchApalache` uses an existing
   `$QUINT_HOME/apalache-dist-<version>/apalache/bin/apalache-mc` without downloading anything.
   That slot is filled only by `tools/fetch_apalache.py` (`spec/apalache-pin.json`, see "Bounded
   solver layer"), which `make verify`, `ptv`, `controls` and `solver` depend on. The Rust
@@ -128,12 +128,40 @@ first accepted, then removed as follows.
 * **Evidence.** `make verify` runs `quint verify` under `tar` 8. Starting from an empty
   `QUINT_HOME`, the same command fails while unpacking unless the verified install is in place, so
   a passing run shows node `tar` was not used.
+* **Evaluator installed-tree authenticity.** The archive marker is metadata, not an
+  authentication of the executable. Each asset in `spec/quint-tools.json` has an
+  `installed_tree` manifest derived directly from the archive matching its existing SHA-256
+  pin. The complete path set, types, regular-file sizes and SHA-256s, and POSIX modes
+  (including the versioned root and marker) must match on every reuse. Unexpected, missing,
+  linked, nonregular or modified entries are not authenticated hits. A repair checks the
+  pinned archive before extracting with system tar into private staging and checks the
+  resulting tree before replacing the versioned directory. Failure stops the dependent
+  target before invoking Quint. The separate Apalache installer remains the sole
+  Apalache acquisition path and continues to refuse a damaged existing distribution.
+  Standalone MBT/TV now also require the evaluator gate; the separate solver targets
+  remain independent of it. The CI cache key contains architecture, pin files and both
+  verifier sources, but is not itself evidence of authenticity. The offline tests
+  (`make quint-tools-test`, also in `make unit`) use inert fixtures, never executed.
 * **Upgrading Quint.** Update `spec/apalache-pin.json` and `spec/quint-tools.json`. Both
-  installers refuse to run while they disagree with the locked Quint. Drop the override once a
-  Quint release supports `tar` 8 ([quint-co/quint#2110](https://github.com/quint-co/quint/issues/2110)).
-* **Residual risk.** Calling `quint verify` with an `--apalache-version` other than the pinned one
-  would make Quint download and unpack that version itself, and that fails under `tar` 8 instead
-  of running vulnerable code.
+  installers refuse to run while they disagree with the locked Quint. To derive an evaluator
+  candidate manifest after reviewing the new archive SHA-256 pin, run
+  `python3 tools/quint_tools.py --tree-pin evaluator linux-x64 /absolute/path/to/archive.tgz`
+  for each exact asset key. It first checks the archive pin, then prints the candidate from
+  ordinary tar members without installing, changing pins or executing an asset. Review the
+  manifest and run the offline tests, fresh/warm installation and `make check`.
+  A changed release layout must be reviewed; links and special files are not silently
+  accepted. Keep the Apalache pin/installer and bounded solver protocol separate. Drop the
+  override once a Quint release supports `tar` 8
+  ([quint-co/quint#2110](https://github.com/quint-co/quint/issues/2110)).
+* **Residual boundary.** Integrity is against trusted repository pins at verification
+  time, not against a concurrent cache writer, compromised host or arbitrary runtime
+  injection. The evaluator keeps the exact Linux/macOS x64/arm64 selection and explicit
+  unverified fallback on unpinned hosts. On POSIX, file modes are checked, not ACLs or
+  extended attributes. For evaluator-guarded Make targets, `QUINT_HOME` must be absolute,
+  without `..`, and not a link so the consumer uses the checked directory. Direct
+  Quint/bridge invocations without preflight are outside this guarantee. Calling
+  `quint verify` with an `--apalache-version` other than the pinned one invokes Quint's
+  own download path, incompatible with the tar 8 override.
 
 ## Bounded solver layer (2026-12-06)
 
