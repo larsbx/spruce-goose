@@ -1,0 +1,9 @@
+name = "spruce-proof"
+defaultTargets = ["Supervisor", "lean_model"]
+
+[[lean_lib]]
+name = "Supervisor"
+
+[[lean_exe]]
+name = "lean_model"
+root = "Main"
