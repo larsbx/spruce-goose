@@ -5,7 +5,7 @@ export CC ?= gcc
 QUINT = cd spec && npx --no-install quint
 SRC = $(wildcard src/*.goose)
 
-.PHONY: all quint-tools quint-tools-test fetch-apalache spec verify live live-large build unit mbt cover tv ptv controls check clean \
+.PHONY: all quint-tools quint-tools-test fetch-apalache spec verify live live-large build unit mbt cover tv ptv proof controls check clean \
         solver solver-partition solver-accounting solver-controls
 
 all: check
@@ -96,10 +96,15 @@ ptv: build/system quint-tools fetch-apalache
 	python3 tools/spruce.py ptv 1:1:0 1:5:1 2:3:2 3:5:2 4:12:3 8:40:4 16:64:2
 
 # Every mutant of the code and of a valid trace must be detected.
-controls: build/mbt quint-tools fetch-apalache
+proof: build/mbt quint-tools
+	cd proof && lake build
+	python3 tools/spruce.py lean --instance=small  --jobs=3 --runs=5  --seed=1   --steps=30
+	python3 tools/spruce.py lean --instance=medium --jobs=5 --runs=10 --seed=100 --steps=60
+
+controls: build/mbt quint-tools fetch-apalache proof
 	python3 tools/spruce.py controls --instance=small --jobs=3 --runs=6 --seed=1 --steps=30
 
-check: spec verify live unit mbt cover tv ptv controls
+check: spec verify live unit mbt cover tv ptv proof controls
 
 clean:
 	rm -rf build

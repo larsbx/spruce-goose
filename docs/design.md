@@ -242,6 +242,9 @@ structured `violation` status and a nonempty trace, rather than accepting any no
 | `resubmit-allowed` | probe disagreement |
 | `alpha-idle-down-swapped` | state mismatch in the replay |
 | `complete-idle-regression` | probe, out-of-bounds abort |
+| `lean-crash-loses-job` (Lean model: a crash drops the job) | `lake build` fails in `Invariant.lean` |
+| `lean-sorry` (the induction step of `reachable_inv` replaced by `sorry`) | axiom audit: `sorryAx` |
+| `lean-alpha-idle-down-swapped` (Lean α) | the proofs still build; conformance fails |
 | `outcome-from-wrong-worker` (shell) | live refusal: `Complete(0, j)` while worker 0 holds another job |
 | trace: state bit flipped, step dropped, probe answer flipped | Quint replay rejects each |
 | partial log: an outcome repeated, a crash after all work is done, an unknown worker | TLC finds no explaining behavior for any |
@@ -410,6 +413,53 @@ not depend on size.
 Scope: the worker's termination (WF(Complete)) remains the job's obligation, and the per-job crash
 budget the environment's. The trace checks cover the runs that were made, not all schedules.
 
+## Proofs (Lean 4)
+
+`proof/` restates the model in Lean 4 (core only, no Mathlib) as one executable function
+`apply : Ev → State → Option State`, with `none` for a refused event, and proves, for **every**
+number of workers W and jobs J:
+
+| Theorem | Statement |
+|---|---|
+| `reachable_inv` | `Reachable W J s → partition s ∧ accounting s` |
+| `progress` | `Reachable W J s → 0 < W → submitted j → ¬done j → ∃ e, (apply e s).isSome` |
+| `stuck_without_workers` | with W = 0 and J = 1, after `submit 0` no event is enabled, so `0 < W` is needed |
+
+`reachable_inv` is the unbounded counterpart of the Apalache depth-8 check and the simulations.
+It goes by induction over `Reachable`, with a strengthened invariant `Inv`: the two invariants,
+plus no state outside the id ranges, plus every busy slot holding an in-range job. Each of the
+five events preserves `Inv`. `progress` rules out deadlock with unfinished work; it does not give
+liveness, which needs fairness and stays with TLC on finite instances (`make live`).
+
+**How the restatement differs from Quint:**
+- ids are naturals: negative wire ids decode to no event, which the model refuses, as Goose does;
+- sets are characteristic functions over `0..W-1` and `0..J-1`, counted with `count`;
+- `accounting` is stated over Nat as `crashes = restarts + downCount`.
+
+**Tying the Lean model to Quint and Goose.** The restatement is by hand, so it is checked by
+testing, the same way the code is. `lean_model` reads `steps.bin`, applies `apply`, answers
+probes, and writes `trace.bin` with α. `make proof` then requires, for 15 generated paths with
+probes:
+- the Lean trace passes the Quint replay, as the Goose `mbt` trace must; and
+- the Lean trace is byte-identical to Goose's on the same steps.
+
+So, on the paths run, the proved model, the Quint model and the implementation agree on α and on
+which events are enabled.
+
+**Trusted base:**
+- the Lean 4.37.0 kernel and its three standard axioms: `propext`, `Classical.choice`, `Quot.sound`.
+  `make proof` audits each theorem's axioms, so a `sorry` fails the target rather than only
+  warning;
+- the wire codec in `Wire.lean`, which is not proved; conformance exercises it.
+
+**Controls:**
+- a model mutant (a crash drops the job) breaks the build in `Invariant.lean`;
+- a `sorry` in the induction step is caught by the audit;
+- an α mutant leaves the proofs intact and fails conformance.
+
+The toolchain comes from `tools/fetch_lean.sh`: a pinned release archive with its SHA-256 in
+`tools/lean-pin.json`, cached in CI on that pin.
+
 ## Next
 
 The earlier lists are done: ownership at dispatch (assumption 1), targeted coverage,
@@ -418,5 +468,9 @@ reduction, trace checks of the shell's fairness, assumption 2 checked on traces,
 liveness instances (`make live-large`). Nothing is outstanding.
 
 Beyond `make live-large`, larger instances need either more time or a different method. TLC's
-symmetry reduction is unsound for liveness, and a parametric argument over any number of workers
-and jobs would be a proof, which is out of scope here.
+symmetry reduction is unsound for liveness. The Lean layer now proves safety and progress for all
+sizes. Open directions:
+- a Lean proof of liveness under weak fairness, over traces, for any W and J;
+- a proof that the Lean and Quint models are the same transition system, in place of conformance
+  testing (needs a Quint-to-Lean translation);
+- re-checking the proofs with an independent kernel (the toolchain ships `lean4lean` and `nanoda`).
