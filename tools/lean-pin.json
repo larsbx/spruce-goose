@@ -1,0 +1,6 @@
+{
+  "toolchain": "leanprover/lean4:v4.37.0",
+  "url": "https://github.com/leanprover/lean4/releases/download/v4.37.0/lean-4.37.0-linux.tar.zst",
+  "sha256": "7b808df6098591a7f3ce1d473e7a6d55043683fc9fb35242db744ce871f25a43",
+  "platform": "x86_64 Linux; elsewhere install the toolchain in proof/lean-toolchain with elan"
+}

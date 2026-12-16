@@ -77,3 +77,14 @@ module liveSmall {
 module liveMedium {
   import liveness(WS = Set(0, 1, 2), JS = Set(0, 1, 2, 3, 4), B = 1).* from "./liveness"
 }
+
+// Larger instances for `make live-large` (opt-in: about 17 minutes in total).
+module live4w5j {
+  import liveness(WS = Set(0, 1, 2, 3), JS = Set(0, 1, 2, 3, 4), B = 1).* from "./liveness"
+}
+module live3w6j {
+  import liveness(WS = Set(0, 1, 2), JS = Set(0, 1, 2, 3, 4, 5), B = 1).* from "./liveness"
+}
+module live3w5jB2 {
+  import liveness(WS = Set(0, 1, 2), JS = Set(0, 1, 2, 3, 4), B = 2).* from "./liveness"
+}

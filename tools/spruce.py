@@ -5,9 +5,11 @@
   quint  spruce-trace-v1 trace       -> Quint replay module      (code -> model)
   build    compile a Goose root to an executable (one place for the flags)
   mbt      generate, replay through build/mbt with probes, validate; per seed
+  lean     the same against the Lean model (proof/), and require its trace = Goose's
   tv       run build/system, validate its trace; per configuration
   ptv      partial-log trace validation: outcomes only, TLC solves for the rest
-  live     liveness under fairness (spec/liveness.qnt) with TLC, plus its controls
+  live     liveness under fairness (spec/liveness.qnt) with TLC, plus its controls;
+           --large: the opt-in larger instances
   cover    one targeted MBT trace per coverage goal (spec/coverage.qnt); unreached fails
   controls mutate code and traces; every mutant must be detected
   witnesses require real simulation counterexamples, not just a nonzero exit
@@ -314,9 +316,16 @@ LIVE = {
      ("ready' = ready.union(Set(held(slot.get(w)))),", "ready' = ready,")),
 }
 
+# Opt-in (`make live-large`): the property only, on instances that take minutes each.
+LIVE_LARGE = {
+    "4 workers, 5 jobs, budget 1": ("live4w5j", "live", True, None),
+    "3 workers, 6 jobs, budget 1": ("live3w6j", "live", True, None),
+    "3 workers, 5 jobs, budget 2": ("live3w5jB2", "live", True, None),
+}
+
 
 def live_case(label: str, a, bin_dir: Path, work: Path) -> tuple[bool, str]:
-    main, prop, holds, mutant = LIVE[label]
+    main, prop, holds, mutant = {**LIVE, **LIVE_LARGE}[label]
     spec = SPEC / "liveness.qnt"
     if mutant:
         src = (SPEC / "supervisor.qnt").read_text()
@@ -385,9 +394,9 @@ def validate(trace_path: Path, work: Path, live: bool = False) -> tuple[bool, st
     return r.returncode == 0 and "1 passing" in r.stdout, r.stdout + r.stderr
 
 
-def run(cmd: list[str], timeout: float = 120) -> tuple[int, str]:
+def run(cmd: list[str], timeout: float = 120, cwd: Path | None = None) -> tuple[int, str]:
     try:
-        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, cwd=cwd)
         return r.returncode, r.stdout + r.stderr
     except subprocess.TimeoutExpired:
         return 124, f"timed out after {timeout}s: {' '.join(cmd)}"
@@ -426,12 +435,43 @@ def replay(name: str, gen: list[str], expect_violation: bool, seed: int, a, bin_
     if model is None:
         return False, log
     steps.write_bytes(encode(model))
-    code, log = run([str(bin_dir / "mbt"), str(steps), str(trace)], timeout=a.timeout)
+    driver = getattr(a, "driver", None) or bin_dir / "mbt"
+    code, log = run([str(driver), str(steps), str(trace)], timeout=a.timeout)
     return (validate(trace, work) if code == 0 else (False, log))
 
 
 def mbt_case(seed: int, a, bin_dir: Path, work: Path) -> tuple[bool, str]:
     return replay(f"mbt-{seed}", mbt_gen(a), False, seed, a, bin_dir, work)
+
+
+LEAN_MODEL = ROOT / "proof" / ".lake" / "build" / "bin" / "lean_model"
+THEOREMS = ("reachable_inv", "progress", "stuck_without_workers")
+STANDARD_AXIOMS = {"propext", "Classical.choice", "Quot.sound"}
+
+
+def lean_audit(proof: Path) -> tuple[bool, str]:
+    """Each main theorem exists and rests on the standard axioms only: `lake build`
+    merely warns on `sorry`, which shows up here as `sorryAx`."""
+    src = proof / ".lake" / "audit.lean"
+    src.write_text("import Supervisor\n" + "".join(f"#print axioms Supervisor.{t}\n" for t in THEOREMS))
+    code, log = run(["lake", "env", "lean", str(src)], timeout=300, cwd=proof)
+    found = {name: set(filter(None, (x.strip() for x in (axs or "").split(","))))
+             for name, axs in re.findall(r"'Supervisor\.(\w+)' (?:depends on axioms: \[(.*?)\]|does not depend)", log)}
+    ok = code == 0 and set(found) == set(THEOREMS) and all(v <= STANDARD_AXIOMS for v in found.values())
+    return ok, log
+
+
+def lean_case(seed: int, a, bin_dir: Path, work: Path) -> tuple[bool, str]:
+    """The proved Lean model as the MBT target: its trace must pass the Quint
+    replay and be byte-identical to the Goose implementation's on the same steps."""
+    name = f"lean-{seed}"
+    ok, log = replay(name, mbt_gen(a), False, seed, a, bin_dir, work)
+    if not ok:
+        return False, log
+    steps, lean, goose = (work / f"{name}.{x}" for x in ("steps.bin", "trace.bin", "goose.trace.bin"))
+    code, log = run([str(bin_dir / "mbt"), str(steps), str(goose)], timeout=a.timeout)
+    same = code == 0 and lean.read_bytes() == goose.read_bytes()
+    return same, "" if same else f"Lean model and Goose implementation traces differ\n{log}"
 
 
 def goals() -> list[str]:
@@ -478,6 +518,20 @@ MUTANTS = (
     ("complete-idle-regression", "core.goose", "has_w(s, e.w) && has_j(s, e.job) && held", "has_w(s, e.w) && held", "mbt"),
     ("outcome-from-wrong-worker", "shell.goose",
      "kind: if ok { COMPLETE } else { CRASH }, w: w,", "kind: if ok { COMPLETE } else { CRASH }, w: 0,", "tv"),
+)
+
+
+# Lean mutants: ("proof", the model is wrong, so `lake build` must fail in a
+# proof) and ("lean", α is wrong, so the proofs still build but the Lean trace
+# must fail conformance). Anchors in proof/, same exactly-once rule.
+LEAN_MUTANTS = (
+    ("lean-crash-loses-job", "Supervisor/Model.lean",
+     "some { s with ready := upd s.ready j true, slot := upd s.slot w .down,",
+     "some { s with slot := upd s.slot w .down,", "proof"),
+    ("lean-sorry", "Supervisor/Invariant.lean",
+     "  | step e _ hs ih => exact apply_Inv ih hs", "  | step e _ hs ih => sorry", "audit"),
+    ("lean-alpha-idle-down-swapped", "Supervisor/Wire.lean",
+     "| .idle => -1 | .down => -2", "| .idle => -2 | .down => -1", "lean"),
 )
 
 
@@ -569,6 +623,19 @@ def cmd_controls(a) -> int:
         caught = [x for x in fcfgs if unfair(x, a, bin_dir, work / name)]
         escaped += not caught
         print(f"fairness mutant {name}: {'caught ' + str(caught) if caught else 'ESCAPED'}")
+    for name, file, old, new, detector in LEAN_MUTANTS:
+        proof = work / name / "proof"
+        mutate(ROOT / "proof", proof, file, old, new)
+        code, log = run(["lake", "build"], timeout=900, cwd=proof)
+        if detector == "proof":
+            caught = code != 0 and "Supervisor/Invariant.lean" in log
+        elif detector == "audit":
+            caught = code == 0 and not lean_audit(proof)[0]
+        else:
+            la = argparse.Namespace(**{**vars(a), "driver": proof / ".lake" / "build" / "bin" / "lean_model"})
+            caught = code == 0 and any(not lean_case(x, la, a.bin, work / name)[0] for x in seeds)
+        escaped += not caught
+        print(f"mutant {name}: {'caught by ' + detector if caught else 'ESCAPED'}")
     ok, log = mbt_case(a.seed, a, a.bin, work)
     if not ok:
         print(f"baseline MBT trace failed; cannot derive trace mutants\n{log}")
@@ -622,19 +689,22 @@ def main(argv=None) -> int:
     w = sub.add_parser("witnesses")
     w.add_argument("--work", default=ROOT / "build" / "evidence")
     m, t, c = sub.add_parser("mbt"), sub.add_parser("tv"), sub.add_parser("controls")
+    ln = sub.add_parser("lean")
     pt = sub.add_parser("ptv")
     pt.add_argument("configs", nargs="+", help="workers:jobs:poison-modulus")
     lv = sub.add_parser("live")
+    lv.add_argument("--large", action="store_true", help="the opt-in larger instances instead")
     cv = sub.add_parser("cover")
     cv.add_argument("goals", nargs="*", help="default: every goal in spec/coverage.qnt")
     cv.add_argument("--samples", type=int, default=5000, help="simulator runs per goal before giving up")
     t.add_argument("configs", nargs="+", help="workers:jobs:poison-modulus")
-    for s in (m, c, cv):
+    for s in (m, c, cv, ln):
         s.add_argument("--instance", default="medium"); s.add_argument("--jobs", type=int, default=5)
         s.add_argument("--runs", type=int, default=20); s.add_argument("--seed", type=int, default=1)
         s.add_argument("--steps", type=int, default=40)
         s.add_argument("--probes", type=int, default=3, help="refusal probes per model step")
-    for s in (m, t, c, cv, pt, lv):
+        s.add_argument("--driver", type=Path, help="replay target (default: <bin>/mbt), e.g. the Lean model")
+    for s in (m, t, c, cv, pt, lv, ln):
         s.add_argument("--bin", type=Path, default=ROOT / "build")
         s.add_argument("--work", default=ROOT / "build" / "evidence")
         s.add_argument("--timeout", type=float, default=60)
@@ -652,12 +722,20 @@ def main(argv=None) -> int:
         return cmd_witnesses(a)
     if a.cmd == "mbt":
         return report("mbt seed", mbt_case, range(a.seed, a.seed + a.runs), a)
+    if a.cmd == "lean":
+        a.driver = a.driver or LEAN_MODEL
+        ok, log = lean_audit(ROOT / "proof")
+        print(f"lean axioms {', '.join(THEOREMS)}: {'standard only' if ok else 'FAIL'}")
+        if not ok:
+            print(log)
+            return 1
+        return report("lean seed", lean_case, range(a.seed, a.seed + a.runs), a)
     if a.cmd == "tv":
         return report("tv", tv_case, a.configs, a)
     if a.cmd == "ptv":
         return report("ptv", ptv_case, a.configs, a)
     if a.cmd == "live":
-        return report("live", live_case, LIVE, a)
+        return report("live", live_case, LIVE_LARGE if a.large else LIVE, a)
     if a.cmd == "cover":
         return report("cover", cover_case, a.goals or goals(), a)
     return cmd_controls(a)

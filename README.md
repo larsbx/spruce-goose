@@ -10,11 +10,13 @@ checked against a [Quint](https://quint-lang.org/) model in both directions:
 | code → model | **Trace validation**: `build/system` runs real contained workers with injected crashes; the supervisor's event log replays in Quint, with the shell's fairness obligations | Each observed live run is a behavior of the model, dispatches eagerly, and ends settled |
 | code → model, partial | **Partial-log validation**: the same live runs reduced to the monitors' outcomes (Complete, Crash); TLC searches for model behaviors that emit them | Each observed outcome sequence has a model explanation, with Submit, Take and Restart unobserved |
 | model, liveness | **TLC**: `spec/liveness.qnt`, `Fair ⇒ ∀j. submitted(j) ~> done(j)` with finitely many crashes per job, on both instances | Under the stated fairness the model loses no job forever; each fairness condition is necessary |
+| model, all sizes | **Lean 4 proofs** (`proof/`): the model restated as an executable `apply`; `partition ∧ accounting` on every reachable state, for every W and J; with a worker, any unfinished submitted job leaves some event enabled, and with none it can stall | Safety is an unbounded theorem, not a bounded search. The restatement is tied to Quint and Goose by tests: the Lean model is an MBT target whose traces must pass the Quint replay and equal Goose's byte for byte |
 | inside the code | Model invariants `partition`, `accounting` as `assert`s after every step | A violation is a clean abort on the step that causes it |
-| of the checks | **Controls**: 7 code mutants, 3 trace mutants, 3 partial-log mutants, 1 unreachable coverage goal, 5 liveness controls, 2 fairness mutants of the shell; model outcome logs for the partial-log reduction | Every check above can fail, and the reduction rejects no valid log on the sampled behaviors |
+| of the checks | **Controls**: 7 code mutants, 3 Lean mutants (model, `sorry`, α), 3 trace mutants, 3 partial-log mutants, 1 unreachable coverage goal, 5 liveness controls, 2 fairness mutants of the shell; model outcome logs for the partial-log reduction | Every check above can fail, and the reduction rejects no valid log on the sampled behaviors |
 
-There is no deductive proof layer. Goose has no Perennial/Rocq path; bounded solver
-checks and tests do not prove an unbounded invariant or implementation refinement. [docs/design.md](docs/design.md) gives the
+The Lean proofs cover the model, not the code. Goose has no Perennial/Rocq path, so
+implementation refinement is still established only by tests: MBT, trace validation and the
+Lean–Goose differential, all on the paths they run. Liveness is checked by TLC on finite instances, not proved. [docs/design.md](docs/design.md) gives the
 architecture, the α mapping, the assumptions, and what has been found so far.
 
 ## Layout
@@ -36,11 +38,15 @@ architecture, the α mapping, the assumptions, and what has been found so far.
 | `spec/quint-tools.json`, `tools/quint_tools.py` | Per-platform evaluator archive and installed-tree authentication |
 | `tests/test_quint_tools.py` | Offline evaluator cache-integrity and platform-selection controls |
 | `spec/apalache-pin.json`, `tools/fetch_apalache.py` | Release and complete installed-file manifest; verified acquisition and cache checks |
+| `proof/Supervisor/Model.lean` | The model in Lean: `State`, `Ev`, `apply`, `Reachable`, `partition`, `accounting` |
+| `proof/Supervisor/Invariant.lean`, `Progress.lean` | Proofs: `reachable_inv`, `progress`, `stuck_without_workers` |
+| `proof/Supervisor/Wire.lean`, `proof/Main.lean` | `lean_model`: the Lean model as an MBT target over `spruce-trace-v1` |
+| `tools/lean-pin.json`, `tools/fetch_lean.sh` | Pinned Lean toolchain archive and its hash-verified fetch |
 | `tools/check_apalache.py`, `tests/test_apalache.py` | Independent bounded SMT checks, controls and evidence-classifier tests |
 
 ## Run
 
-You need Python 3.11+, gcc, cmake, and Node 22+. Quint 0.33.1 is pinned in
+You need Python 3.11+, gcc, cmake, Node 22+, and Lean 4 (`proof/lean-toolchain`: via elan, or `sh tools/fetch_lean.sh /abs/dir` on x86_64 Linux, then put its `bin` on `PATH`). Quint 0.33.1 is pinned in
 `spec/package-lock.json`. For pinned platforms the Rust evaluator comes from
 `tools/quint_tools.py` (per-platform pins in `spec/quint-tools.json`), and Apalache,
 with the TLC it ships, from `tools/fetch_apalache.py` (`spec/apalache-pin.json`).
@@ -57,12 +63,14 @@ export GOOSE=/abs/path/goose/build/goose
 make spec       # typecheck, 11 unit runs, bounded simulation of inv, vacuity witnesses
 make verify     # Apalache bounded model checking: inv to depth 8, restart witness reachable
 make live       # TLC: under fairness every submitted job is eventually done; 5 controls must fail
+make live-large # opt-in: the same property on 4w×5j, 3w×6j and 3w×5j with budget 2 (~17 min)
 make quint-tools-test  # offline evaluator cache-integrity controls
 make unit       # Python bridge and integrity/solver tests + Goose core tests
 make mbt        # 30 seeds (small and medium instances), 3 probes per model step
 make cover      # one targeted MBT trace per coverage goal (spec/coverage.qnt); unreached fails
 make tv         # live runs: 1w×1j … 16w×64j, poison moduli 0–4 (1: every first attempt crashes)
 make ptv        # the same live runs as outcome-only logs, explained by TLC
+make proof      # lake build (the proofs), axiom audit, then the Lean model as MBT target: 15 seeds, Quint-valid and = Goose
 make controls   # every mutant must be detected
 make check      # all of the above (unchanged runtime/model-testing coverage)
 ```
