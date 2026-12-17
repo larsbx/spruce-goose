@@ -6,6 +6,7 @@
   build    compile a Goose root to an executable (one place for the flags)
   mbt      generate, replay through build/mbt with probes, validate; per seed
   lean     the same against the Lean model (proof/), and require its trace = Goose's
+  qnt2lean regenerate proof/Supervisor/Quint.lean from spec/supervisor.qnt
   tv       run build/system, validate its trace; per configuration
   ptv      partial-log trace validation: outcomes only, TLC solves for the rest
   live     liveness under fairness (spec/liveness.qnt) with TLC, plus its controls;
@@ -446,8 +447,26 @@ def mbt_case(seed: int, a, bin_dir: Path, work: Path) -> tuple[bool, str]:
 
 LEAN_MODEL = ROOT / "proof" / ".lake" / "build" / "bin" / "lean_model"
 THEOREMS = ("reachable_inv", "progress", "stuck_without_workers",
-            "liveness", "stall_without_fairness", "livelock_without_crash_bound")
+            "liveness", "stall_without_fairness", "livelock_without_crash_bound",
+            "reach_iff", "quint_inv")
 STANDARD_AXIOMS = {"propext", "Classical.choice", "Quot.sound"}
+
+
+QNT2LEAN = ROOT / "tools" / "qnt2lean.py"
+QUINT_LEAN = ROOT / "proof" / "Supervisor" / "Quint.lean"
+
+
+def translate(spec: Path, translator: Path = QNT2LEAN) -> tuple[str | None, str]:
+    """A Quint spec to Lean: Quint's own parser and type checker produce the JSON IR,
+    the translator maps it to Lean. (text, log); text is None on failure."""
+    with tempfile.TemporaryDirectory() as tmp:
+        ir = Path(tmp) / "ir.json"          # --out: Node truncates a piped stdout at 64 KiB
+        c = quint("compile", "--target=json", "--main=supervisor", f"--out={ir}", str(spec), timeout=300)
+        if c.returncode or not ir.exists():
+            return None, c.stdout + c.stderr
+        r = subprocess.run([sys.executable, "-I", str(translator), str(ir), "supervisor", "init", "step", "inv"],
+                           capture_output=True, text=True, timeout=120)
+    return (r.stdout if r.returncode == 0 else None), r.stderr
 
 
 def lean_audit(proof: Path) -> tuple[bool, str]:
@@ -562,6 +581,38 @@ LEAN_MUTANTS = (
 )
 
 
+# Refinement mutants: a change to the spec or to the translator must break the
+# refinement proof (Refinement.lean) once the spec is re-translated.
+# (name, file under ROOT, original, replacement)
+REFINEMENT_MUTANTS = (
+    ("spec-crash-drops-job", "spec/supervisor.qnt",
+     "    ready' = ready.union(Set(held(slot.get(w)))),\n", "    ready' = ready,\n"),
+    ("qnt2lean-exclude-as-union", "tools/qnt2lean.py",
+     'return f"(fun y => {x(0)} y ∧ ¬{x(1)} y)"', 'return f"(fun y => {x(0)} y ∨ {x(1)} y)"'),
+)
+
+
+def refinement_caught(name: str, file: str, old: str, new: str, work: Path) -> bool:
+    """Re-translate with the mutated spec or translator into a copy of proof/; the
+    refinement proof must then fail to build."""
+    root = work / name
+    shutil.rmtree(root, ignore_errors=True)
+    shutil.copytree(ROOT / "proof", root / "proof")
+    (root / file).parent.mkdir(parents=True, exist_ok=True)
+    text = (ROOT / file).read_text()
+    if text.count(old) != 1:
+        raise RuntimeError(f"mutant anchor in {file} occurs {text.count(old)} times, expected 1")
+    (root / file).write_text(text.replace(old, new))
+    spec = root / file if file.startswith("spec/") else SPEC / "supervisor.qnt"
+    translator = root / file if file.startswith("tools/") else QNT2LEAN
+    lean, log = translate(spec, translator)
+    if lean is None:
+        return False
+    (root / "proof" / "Supervisor" / "Quint.lean").write_text(lean)
+    code, log = run(["lake", "build"], timeout=900, cwd=root / "proof")
+    return code != 0 and "Supervisor/Refinement.lean" in log
+
+
 # Shell mutants that stay safe but break a fairness obligation: (name, original,
 # replacement in shell.goose, live configs). Caught only where the run ends,
 # the safety replay passes, and the live replay fails: a hang does not count.
@@ -663,6 +714,10 @@ def cmd_controls(a) -> int:
             caught = code == 0 and any(not lean_case(x, la, a.bin, work / name)[0] for x in seeds)
         escaped += not caught
         print(f"mutant {name}: {'caught by ' + detector if caught else 'ESCAPED'}")
+    for name, file, old, new in REFINEMENT_MUTANTS:
+        caught = refinement_caught(name, file, old, new, work)
+        escaped += not caught
+        print(f"mutant {name}: {'caught by refinement proof' if caught else 'ESCAPED'}")
     ok, log = mbt_case(a.seed, a, a.bin, work)
     if not ok:
         print(f"baseline MBT trace failed; cannot derive trace mutants\n{log}")
@@ -717,6 +772,7 @@ def main(argv=None) -> int:
     w.add_argument("--work", default=ROOT / "build" / "evidence")
     m, t, c = sub.add_parser("mbt"), sub.add_parser("tv"), sub.add_parser("controls")
     ln = sub.add_parser("lean")
+    sub.add_parser("qnt2lean", help="regenerate proof/Supervisor/Quint.lean from the spec")
     pt = sub.add_parser("ptv")
     pt.add_argument("configs", nargs="+", help="workers:jobs:poison-modulus")
     lv = sub.add_parser("live")
@@ -749,8 +805,21 @@ def main(argv=None) -> int:
         return cmd_witnesses(a)
     if a.cmd == "mbt":
         return report("mbt seed", mbt_case, range(a.seed, a.seed + a.runs), a)
+    if a.cmd == "qnt2lean":
+        lean, log = translate(SPEC / "supervisor.qnt")
+        if lean is None:
+            print(log)
+            return 1
+        QUINT_LEAN.write_text(lean)
+        return 0
     if a.cmd == "lean":
         a.driver = a.driver or LEAN_MODEL
+        lean, log = translate(SPEC / "supervisor.qnt")
+        fresh = lean is not None and lean == QUINT_LEAN.read_text()
+        print(f"lean translation of spec/supervisor.qnt: {'current' if fresh else 'STALE or FAILED'}")
+        if not fresh:
+            print(log or "regenerate with: python3 tools/spruce.py qnt2lean")
+            return 1
         ok, log = lean_audit(ROOT / "proof")
         print(f"lean axioms {', '.join(THEOREMS)}: {'standard only' if ok else 'FAIL'}")
         if not ok:

@@ -244,6 +244,8 @@ structured `violation` status and a nonempty trace, rather than accepting any no
 | `complete-idle-regression` | probe, out-of-bounds abort |
 | `lean-crash-loses-job` (Lean model: a crash drops the job) | `lake build` fails in `Invariant.lean` |
 | `lean-restart-unfair` (restart dropped from the fair events) | `lake build` fails in `Liveness.lean` |
+| `spec-crash-drops-job` (`supervisor.qnt`: a crash no longer requeues) | re-translated, `Refinement.lean` fails |
+| `qnt2lean-exclude-as-union` (translator) | re-translated, `Refinement.lean` fails |
 | `lean-sorry` (the induction step of `reachable_inv` replaced by `sorry`) | axiom audit (`sorryAx`) and `nanoda`, each on its own |
 | `lean-alpha-idle-down-swapped` (Lean α) | the proofs still build; conformance fails |
 | `outcome-from-wrong-worker` (shell) | live refusal: `Complete(0, j)` while worker 0 holds another job |
@@ -462,15 +464,55 @@ counterparts of the TLC liveness controls.
 - sets are characteristic functions over `0..W-1` and `0..J-1`, counted with `count`;
 - `accounting` is stated over Nat as `crashes = restarts + downCount`.
 
-**Tying the Lean model to Quint and Goose.** The restatement is by hand, so it is checked by
-testing, the same way the code is. `lean_model` reads `steps.bin`, applies `apply`, answers
+**The model is the Quint spec** (`Refinement.lean`). `tools/qnt2lean.py` translates
+`spec/supervisor.qnt` into Lean (`Supervisor/Quint.lean`), working from the JSON IR that Quint's
+own parser and type checker produce. `abs` maps a model state to a translated Quint state: Nat
+ids become Ints, Bool-valued sets become Int predicates, and slots map constructor by
+constructor. For `0 < W` and `0 < J`:
+
+| Theorem | Statement |
+|---|---|
+| `init_iff` | the Quint initial state is `abs (init W J)`, and only it |
+| `step_forward` | every model step from a reachable state is a Quint `step` between the abstractions |
+| `step_backward` | every Quint `step` from `abs s`, with s reachable, is the abstraction of a model step |
+| `reach_iff` | the Quint-reachable states are exactly the abstractions of model-reachable states |
+| `quint_inv` | every Quint-reachable state satisfies `inv` exactly as `supervisor.qnt` states it |
+
+`quint_inv` is the unbounded counterpart of `make verify` (Apalache, depth 8). The hand
+restatement is no longer trusted: only the translator is.
+
+**The translator** handles just the fragment the spec uses and refuses anything else. Its
+semantics, stated in its header:
+- int becomes `Int`, bool becomes `Prop`, and the sum type becomes an inductive;
+- constant sets become lists, and variable sets become predicates;
+- `size`, `filter` and `forall` are supported only over constant sets;
+- maps become total functions;
+- actions become relations between `s` and `s'`, and `nondet x = oneOf(C)` becomes `∃ x ∈ C`.
+
+Two simplifications are assumed, not checked:
+- Quint's map-domain errors are not modelled. The spec guards every `get` and `set` with
+  `WORKERS.contains`.
+- Constants are duplicate-free lists; `consts` builds them from `List.range`.
+
+`make proof` regenerates the translation and fails if it differs from the committed file.
+Controls:
+- a spec mutant (a crash drops the job) breaks `Refinement.lean` once re-translated;
+- a translator mutant (`exclude` read as union) does too.
+
+**Finding.** The positivity hypotheses come from the spec. Its `step` draws a worker and a job
+with `oneOf` before choosing an action, so with no workers (or no jobs) nothing is enabled, not
+even `Submit`. The model has no such coupling, and `stuck_without_workers` uses W = 0. The two
+systems coincide exactly when both sets are nonempty, which is every instance checked.
+
+**Tying the Lean model to Goose.** `lean_model` reads `steps.bin`, applies `apply`, answers
 probes, and writes `trace.bin` with α. `make proof` then requires, for 15 generated paths with
 probes:
 - the Lean trace passes the Quint replay, as the Goose `mbt` trace must; and
 - the Lean trace is byte-identical to Goose's on the same steps.
 
 So, on the paths run, the proved model, the Quint model and the implementation agree on α and on
-which events are enabled.
+which events are enabled. Since `reach_iff`, the Quint-replay half re-checks the wire codec and α
+rather than the model; the byte equality with Goose is the part that tests the implementation.
 
 **Trusted base:**
 - the Lean 4.37.0 kernel and its three standard axioms: `propext`, `Classical.choice`, `Quot.sound`.
@@ -489,6 +531,7 @@ which events are enabled.
 - a model mutant (a crash drops the job) breaks the build in `Invariant.lean`;
 - dropping restart from the fair events breaks the build in `Liveness.lean`;
 - a `sorry` in the induction step is caught by the audit and by `nanoda`, each on its own;
+- a spec mutant and a translator mutant each break `Refinement.lean`;
 - an α mutant leaves the proofs intact and fails conformance.
 
 The toolchain comes from `tools/fetch_lean.sh`: a pinned release archive with its SHA-256 in
@@ -505,7 +548,9 @@ Beyond `make live-large`, larger instances need either more time or a different 
 symmetry reduction is unsound for liveness. The Lean layer now covers every size instead: safety,
 progress and liveness are proved for all W and J, and re-checked by an independent kernel.
 
-Open: a proof that the Lean and Quint models are the same transition system, in place of
-conformance testing. That needs a trusted Quint-to-Lean translation, or a Quint semantics in
-Lean; neither exists for Quint 0.33, so the link stays tested (Quint replay plus byte equality
-with Goose).
+The model ↔ spec link is now a proof (`reach_iff`), resting on `tools/qnt2lean.py` and its
+stated semantics for the fragment. What remains is outside the model:
+- the translator's semantics agreeing with Quint's evaluator and Apalache on this fragment, which
+  is argued in its header, not proved;
+- refinement from Goose to the model, which stays tested (MBT, trace validation, and the
+  Lean–Goose byte equality).
