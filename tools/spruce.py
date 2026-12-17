@@ -445,7 +445,8 @@ def mbt_case(seed: int, a, bin_dir: Path, work: Path) -> tuple[bool, str]:
 
 
 LEAN_MODEL = ROOT / "proof" / ".lake" / "build" / "bin" / "lean_model"
-THEOREMS = ("reachable_inv", "progress", "stuck_without_workers")
+THEOREMS = ("reachable_inv", "progress", "stuck_without_workers",
+            "liveness", "stall_without_fairness", "livelock_without_crash_bound")
 STANDARD_AXIOMS = {"propext", "Classical.choice", "Quot.sound"}
 
 
@@ -543,13 +544,17 @@ MUTANTS = (
 )
 
 
-# Lean mutants: ("proof", the model is wrong, so `lake build` must fail in a
-# proof) and ("lean", α is wrong, so the proofs still build but the Lean trace
-# must fail conformance). Anchors in proof/, same exactly-once rule.
+# Lean mutants, anchors in proof/ under the same exactly-once rule:
+#   "proof:<File>"  the model or a fairness assumption is wrong: `lake build` fails in that file;
+#   "audit"         a `sorry`: the build passes, the axiom audit and nanoda both refuse it;
+#   "lean"          α is wrong: the proofs still build, the Lean trace fails conformance.
 LEAN_MUTANTS = (
     ("lean-crash-loses-job", "Supervisor/Model.lean",
      "some { s with ready := upd s.ready j true, slot := upd s.slot w .down,",
-     "some { s with slot := upd s.slot w .down,", "proof"),
+     "some { s with slot := upd s.slot w .down,", "proof:Invariant"),
+    ("lean-restart-unfair", "Supervisor/Liveness.lean",
+     "  | .take .. | .complete .. | .restart _ => true\n  | .submit _ | .crash _ => false",
+     "  | .take .. | .complete .. => true\n  | .submit _ | .crash _ | .restart _ => false", "proof:Liveness"),
     ("lean-sorry", "Supervisor/Invariant.lean",
      "  | step e _ hs ih => exact apply_Inv ih hs", "  | step e _ hs ih => sorry", "audit"),
     ("lean-alpha-idle-down-swapped", "Supervisor/Wire.lean",
@@ -649,8 +654,8 @@ def cmd_controls(a) -> int:
         proof = work / name / "proof"
         mutate(ROOT / "proof", proof, file, old, new)
         code, log = run(["lake", "build"], timeout=900, cwd=proof)
-        if detector == "proof":
-            caught = code != 0 and "Supervisor/Invariant.lean" in log
+        if detector.startswith("proof:"):
+            caught = code != 0 and f"Supervisor/{detector[6:]}.lean" in log
         elif detector == "audit":    # both axiom gates must refuse it on their own
             caught = code == 0 and not lean_audit(proof)[0] and not lean_kernels(proof)[0]
         else:
@@ -752,7 +757,8 @@ def main(argv=None) -> int:
             print(log)
             return 1
         ok, log = lean_kernels(ROOT / "proof")
-        print(f"lean kernels (leanchecker, nanoda): {log.strip().splitlines()[0] if ok else 'FAIL'}")
+        checked = re.search(r"Checked \d+ declarations with no typechecker errors", log)
+        print(f"lean kernels (leanchecker, nanoda): {checked.group(0) if ok and checked else 'FAIL'}")
         if not ok:
             print(log)
             return 1

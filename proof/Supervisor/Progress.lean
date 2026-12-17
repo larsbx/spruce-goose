@@ -6,8 +6,7 @@ import Supervisor.Invariant
 The step-wise half of liveness: whenever a submitted job is not done, some
 event is enabled, given at least one worker. With zero workers that fails, and
 `stuck_without_workers` exhibits the stuck state, so the hypothesis is needed.
-Liveness proper (every job is eventually done under fairness and finitely many
-crashes per job) is checked by TLC on fixed instances (`make live`), not here.
+Liveness proper is in `Liveness.lean`.
 -/
 
 namespace Supervisor
