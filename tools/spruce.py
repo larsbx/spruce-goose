@@ -461,6 +461,28 @@ def lean_audit(proof: Path) -> tuple[bool, str]:
     return ok, log
 
 
+def lean_kernels(proof: Path) -> tuple[bool, str]:
+    """Re-check the built proofs outside the elaborator: `leanchecker` replays every
+    module in Lean's kernel; `nanoda`, an independent kernel in Rust, checks the
+    exported closure of the main theorems with only the standard axioms permitted."""
+    code, log = run(["lake", "env", "leanchecker", "Supervisor"], timeout=600, cwd=proof)
+    if code:
+        return False, f"leanchecker failed\n{log}"
+    export, config = proof / ".lake" / "theorems.export", proof / ".lake" / "nanoda.json"
+    with export.open("w") as out:
+        r = subprocess.run(["lake", "env", "leanexport", "Supervisor", "--",
+                            *(f"Supervisor.{t}" for t in THEOREMS)], stdout=out, stderr=subprocess.PIPE,
+                           text=True, timeout=600, cwd=proof)
+    if r.returncode:
+        return False, f"leanexport failed\n{r.stderr}"
+    config.write_text(json.dumps({
+        "export_file_path": str(export), "permitted_axioms": sorted(STANDARD_AXIOMS),
+        "unpermitted_axiom_hard_error": False, "nat_extension": True, "string_extension": True,
+        "num_threads": 4, "print_success_message": True}))
+    code, log = run(["lake", "env", "nanoda_bin", str(config)], timeout=600, cwd=proof)
+    return code == 0 and "with no typechecker errors" in log, log
+
+
 def lean_case(seed: int, a, bin_dir: Path, work: Path) -> tuple[bool, str]:
     """The proved Lean model as the MBT target: its trace must pass the Quint
     replay and be byte-identical to the Goose implementation's on the same steps."""
@@ -629,8 +651,8 @@ def cmd_controls(a) -> int:
         code, log = run(["lake", "build"], timeout=900, cwd=proof)
         if detector == "proof":
             caught = code != 0 and "Supervisor/Invariant.lean" in log
-        elif detector == "audit":
-            caught = code == 0 and not lean_audit(proof)[0]
+        elif detector == "audit":    # both axiom gates must refuse it on their own
+            caught = code == 0 and not lean_audit(proof)[0] and not lean_kernels(proof)[0]
         else:
             la = argparse.Namespace(**{**vars(a), "driver": proof / ".lake" / "build" / "bin" / "lean_model"})
             caught = code == 0 and any(not lean_case(x, la, a.bin, work / name)[0] for x in seeds)
@@ -726,6 +748,11 @@ def main(argv=None) -> int:
         a.driver = a.driver or LEAN_MODEL
         ok, log = lean_audit(ROOT / "proof")
         print(f"lean axioms {', '.join(THEOREMS)}: {'standard only' if ok else 'FAIL'}")
+        if not ok:
+            print(log)
+            return 1
+        ok, log = lean_kernels(ROOT / "proof")
+        print(f"lean kernels (leanchecker, nanoda): {log.strip().splitlines()[0] if ok else 'FAIL'}")
         if not ok:
             print(log)
             return 1
