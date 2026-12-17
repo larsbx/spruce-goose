@@ -550,7 +550,14 @@ progress and liveness are proved for all W and J, and re-checked by an independe
 
 The model ↔ spec link is now a proof (`reach_iff`), resting on `tools/qnt2lean.py` and its
 stated semantics for the fragment. What remains is outside the model:
-- the translator's semantics agreeing with Quint's evaluator and Apalache on this fragment, which
-  is argued in its header, not proved;
+- the translator's semantics agreeing with Quint's own tools on this fragment. Against the
+  **evaluator** this is tested, through a chain:
+  - `reach_iff` proves the translation equal to the Lean `apply`;
+  - `make proof` tests `apply` against the evaluator. Every Lean conformance trace must pass the
+    Quint replay, step for step with α, and every refusal probe must agree on enabledness.
+
+  So a disagreement between the translator's reading and the evaluator, on any state or step the
+  15 seeds visit, fails `make proof`. Agreement with **Apalache and TLC**, which read the spec
+  through its TLA+ translation, is not tested, only argued in the translator's header;
 - refinement from Goose to the model, which stays tested (MBT, trace validation, and the
   Lean–Goose byte equality).
