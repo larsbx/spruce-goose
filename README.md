@@ -11,12 +11,14 @@ checked against a [Quint](https://quint-lang.org/) model in both directions:
 | code → model, partial | **Partial-log validation**: the same live runs reduced to the monitors' outcomes (Complete, Crash); TLC searches for model behaviors that emit them | Each observed outcome sequence has a model explanation, with Submit, Take and Restart unobserved |
 | model, liveness | **TLC**: `spec/liveness.qnt`, `Fair ⇒ ∀j. submitted(j) ~> done(j)` with finitely many crashes per job, on both instances | Under the stated fairness the model loses no job forever; each fairness condition is necessary |
 | model, all sizes | **Lean 4 proofs** (`proof/`): the model restated as an executable `apply`; `partition ∧ accounting` on every reachable state, for every W and J; with a worker, any unfinished submitted job leaves some event enabled; under weak fairness of take, complete and restart and finitely many crashes, every submitted job is eventually done; and dropping the worker, the fairness or the crash bound each has a counterexample | Safety and liveness are unbounded theorems, not bounded searches. Each proof is re-checked by `leanchecker` and the independent `nanoda` kernel. The hand-written model is **proved equal to the Quint spec**: `tools/qnt2lean.py` translates `supervisor.qnt` (via Quint's own JSON IR) to Lean, and `reach_iff` shows the two reach the same states step for step; so Quint's own `inv` holds at every size (`quint_inv`). The Lean model is also an MBT target whose traces must equal Goose's byte for byte |
+| code → model, all sizes | **Lean proof of the Goose core**: `tools/goose2lean.py` translates `src/core.goose` (as the Goose compiler parses it, `goose --dump`) into Lean; `CoreRefines.lean` proves, for every W and J and every state the core reaches from `sup_new`, that `step` never aborts and moves α exactly as the model's wire step does | The functional core refines the model, at every size: each accepted record is a model step, each refused one is refused by the model, and no `assert` or bounds check ever fires (`core_refines`, `core_inv`, `core_never_aborts`, `core_step`). The shell (threads, queues, workers) and α stay tested |
 | inside the code | Model invariants `partition`, `accounting` as `assert`s after every step | A violation is a clean abort on the step that causes it |
-| of the checks | **Controls**: 7 code mutants, 4 Lean mutants (model, fairness, `sorry`, α), 2 refinement mutants (spec, translator), 3 trace mutants, 3 partial-log mutants, 1 unreachable coverage goal, 5 liveness controls, 2 fairness mutants of the shell; model outcome logs for the partial-log reduction | Every check above can fail, and the reduction rejects no valid log on the sampled behaviors |
+| of the checks | **Controls**: 7 code mutants, 4 Lean mutants (model, fairness, `sorry`, α), 2 refinement mutants (spec, translator), 3 code-to-model mutants (core, its `check`, the Goose translator), 3 trace mutants, 3 partial-log mutants, 1 unreachable coverage goal, 5 liveness controls, 2 fairness mutants of the shell; model outcome logs for the partial-log reduction | Every check above can fail, and the reduction rejects no valid log on the sampled behaviors |
 
-The Lean proofs cover the model, not the code. Goose has no Perennial/Rocq path, so
-implementation refinement is still established only by tests: MBT, trace validation and the
-Lean–Goose differential, all on the paths they run. [docs/design.md](docs/design.md) gives the
+The Lean proofs reach the code's functional core, not the whole program. Goose has no
+Perennial/Rocq path, so the core is proved through this repository's own translator, whose
+semantics for the subset is stated and trusted; the shell, α and the compiler are established
+only by tests: MBT, trace validation and the Lean–Goose differential, all on the paths they run. [docs/design.md](docs/design.md) gives the
 architecture, the α mapping, the assumptions, and what has been found so far.
 
 ## Layout
@@ -43,6 +45,8 @@ architecture, the α mapping, the assumptions, and what has been found so far.
 | `tools/qnt2lean.py`, `proof/Supervisor/Quint.lean` | Quint-IR-to-Lean translator for the spec's fragment, and its output for `spec/supervisor.qnt` (generated; `make proof` fails if stale) |
 | `proof/Supervisor/Refinement.lean` | The model and the translated spec as one transition system: `init_iff`, `step_forward`, `step_backward`, `reach_iff`, `quint_inv` |
 | `proof/Supervisor/Liveness.lean` | Executions, weak fairness, `liveness`, and the counterexamples `stall_without_fairness`, `livelock_without_crash_bound` |
+| `tools/goose2lean.py`, `proof/Supervisor/GooseRt.lean`, `proof/Supervisor/Core.lean` | Goose-to-Lean translator for the core's subset, its runtime (`idx`, `setAt`), and its output for `src/core.goose` (generated; `make proof` fails if stale) |
+| `proof/Supervisor/CoreRefines.lean` | The code refines the model: `abs` (Lean twin of α), `step_spec`, `check_ok`, `core_refines`, `core_never_aborts`, `core_step` |
 | `proof/Supervisor/Wire.lean`, `proof/Main.lean` | `lean_model`: the Lean model as an MBT target over `spruce-trace-v1` |
 | `tools/lean-pin.json`, `tools/fetch_lean.sh` | Pinned Lean toolchain archive and its hash-verified fetch |
 | `tools/check_apalache.py`, `tests/test_apalache.py` | Independent bounded SMT checks, controls and evidence-classifier tests |
@@ -73,7 +77,7 @@ make mbt        # 30 seeds (small and medium instances), 3 probes per model step
 make cover      # one targeted MBT trace per coverage goal (spec/coverage.qnt); unreached fails
 make tv         # live runs: 1w×1j … 16w×64j, poison moduli 0–4 (1: every first attempt crashes)
 make ptv        # the same live runs as outcome-only logs, explained by TLC
-make proof      # translation up to date, lake build (the proofs), axiom audit, leanchecker + nanoda re-check, then the Lean model as MBT target: 15 seeds, Quint-valid and = Goose
+make proof      # both translations (spec, Goose core) up to date, lake build (the proofs), axiom audit, leanchecker + nanoda re-check, then the Lean model as MBT target: 15 seeds, Quint-valid and = Goose
 make controls   # every mutant must be detected
 make check      # all of the above (unchanged runtime/model-testing coverage)
 ```
