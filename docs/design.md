@@ -243,7 +243,8 @@ structured `violation` status and a nonempty trace, rather than accepting any no
 | `alpha-idle-down-swapped` | state mismatch in the replay |
 | `complete-idle-regression` | probe, out-of-bounds abort |
 | `lean-crash-loses-job` (Lean model: a crash drops the job) | `lake build` fails in `Invariant.lean` |
-| `lean-sorry` (the induction step of `reachable_inv` replaced by `sorry`) | axiom audit: `sorryAx` |
+| `lean-restart-unfair` (restart dropped from the fair events) | `lake build` fails in `Liveness.lean` |
+| `lean-sorry` (the induction step of `reachable_inv` replaced by `sorry`) | axiom audit (`sorryAx`) and `nanoda`, each on its own |
 | `lean-alpha-idle-down-swapped` (Lean α) | the proofs still build; conformance fails |
 | `outcome-from-wrong-worker` (shell) | live refusal: `Complete(0, j)` while worker 0 holds another job |
 | trace: state bit flipped, step dropped, probe answer flipped | Quint replay rejects each |
@@ -424,12 +425,37 @@ number of workers W and jobs J:
 | `reachable_inv` | `Reachable W J s → partition s ∧ accounting s` |
 | `progress` | `Reachable W J s → 0 < W → submitted j → ¬done j → ∃ e, (apply e s).isSome` |
 | `stuck_without_workers` | with W = 0 and J = 1, after `submit 0` no event is enabled, so `0 < W` is needed |
+| `liveness` | for an execution `x : Exec W J` with `0 < W`, crashes bounded by some C, and `WF e` for every fair `e`: `submitted j` at n ⇒ `done j` at some m ≥ n |
+| `stall_without_fairness` | an execution with no crashes that submits and then stutters forever: fairness is needed |
+| `livelock_without_crash_bound` | a weakly fair execution that takes, crashes and restarts one job forever: the crash bound is needed |
 
 `reachable_inv` is the unbounded counterpart of the Apalache depth-8 check and the simulations.
 It goes by induction over `Reachable`, with a strengthened invariant `Inv`: the two invariants,
 plus no state outside the id ranges, plus every busy slot holding an in-range job. Each of the
-five events preserves `Inv`. `progress` rules out deadlock with unfinished work; it does not give
-liveness, which needs fairness and stays with TLC on finite instances (`make live`).
+five events preserves `Inv`. `progress` rules out deadlock with unfinished work.
+
+**Liveness** (`Liveness.lean`) is about executions: `Exec W J` is a sequence of states from `init`
+in which each step is an event or a stutter. The fair events are the supervisor's own (take,
+complete, restart); submit is the client and crash the environment. `WF e` says that if `e`
+stays enabled from some point on, it is eventually taken. The proof has three steps:
+1. while crashes stay at most C, every event strictly lowers
+   `3·(C − crashes) + 2·#unsubmitted + #ready + #not-done + #down`, a natural number;
+2. so every execution eventually stutters forever (`Exec.quiesces`);
+3. in that last state, any enabled fair event would be enabled forever and never taken, against
+   `WF`. A fair event always changes the state, so a stutter is not one. By `fair_progress`
+   (`progress` with the enabled event always fair), every submitted job is then done.
+
+This is the unbounded counterpart of `make live`. The hypotheses compare with TLC's as follows:
+- **crashes:** TLC gives each job its own crash budget, which bounds the total; the theorem needs
+  only that the total is bounded, so the TLC setting is a special case;
+- **fairness:** TLC states weak fairness per action group (dispatch; `Complete(w, ·)` per worker;
+  `Restart(w)` per worker), the theorem per concrete event. Both are used only at a state that
+  never changes again, where every grouping amounts to the same thing: a fair event cannot stay
+  enabled there.
+
+The three hypotheses are each needed: `stuck_without_workers`, `stall_without_fairness` and
+`livelock_without_crash_bound` are counterexamples for dropping each one. They are the Lean
+counterparts of the TLC liveness controls.
 
 **How the restatement differs from Quint:**
 - ids are naturals: negative wire ids decode to no event, which the model refuses, as Goose does;
@@ -450,11 +476,19 @@ which events are enabled.
 - the Lean 4.37.0 kernel and its three standard axioms: `propext`, `Classical.choice`, `Quot.sound`.
   `make proof` audits each theorem's axioms, so a `sorry` fails the target rather than only
   warning;
+- less than the Lean kernel alone, because `make proof` re-checks the proofs twice outside the
+  elaborator:
+  - `leanchecker` replays every module in Lean's kernel;
+  - `nanoda`, an independent kernel written in Rust and shipped in the pinned toolchain, checks the
+    exported closure of the six main theorems (about 1,900 declarations) with only the standard
+    axioms permitted, so a `sorry` fails there as well. `lean4lean`, also shipped, cannot read
+    this Lean version's `.olean` files, so it is not used;
 - the wire codec in `Wire.lean`, which is not proved; conformance exercises it.
 
 **Controls:**
 - a model mutant (a crash drops the job) breaks the build in `Invariant.lean`;
-- a `sorry` in the induction step is caught by the audit;
+- dropping restart from the fair events breaks the build in `Liveness.lean`;
+- a `sorry` in the induction step is caught by the audit and by `nanoda`, each on its own;
 - an α mutant leaves the proofs intact and fails conformance.
 
 The toolchain comes from `tools/fetch_lean.sh`: a pinned release archive with its SHA-256 in
@@ -468,9 +502,10 @@ reduction, trace checks of the shell's fairness, assumption 2 checked on traces,
 liveness instances (`make live-large`). Nothing is outstanding.
 
 Beyond `make live-large`, larger instances need either more time or a different method. TLC's
-symmetry reduction is unsound for liveness. The Lean layer now proves safety and progress for all
-sizes. Open directions:
-- a Lean proof of liveness under weak fairness, over traces, for any W and J;
-- a proof that the Lean and Quint models are the same transition system, in place of conformance
-  testing (needs a Quint-to-Lean translation);
-- re-checking the proofs with an independent kernel (the toolchain ships `lean4lean` and `nanoda`).
+symmetry reduction is unsound for liveness. The Lean layer now covers every size instead: safety,
+progress and liveness are proved for all W and J, and re-checked by an independent kernel.
+
+Open: a proof that the Lean and Quint models are the same transition system, in place of
+conformance testing. That needs a trusted Quint-to-Lean translation, or a Quint semantics in
+Lean; neither exists for Quint 0.33, so the link stays tested (Quint replay plus byte equality
+with Goose).
