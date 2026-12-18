@@ -15,3 +15,5 @@ import Supervisor.GooseSem
 import Supervisor.CoreOpt
 import Supervisor.OptRefines
 import Supervisor.OptCalls
+import Supervisor.ThreadsOpt
+import Supervisor.OptThreads

@@ -13,9 +13,10 @@ import json
 import sys
 
 WIDTH = {"i8": 8, "i16": 16, "i32": 32, "i64": 64}
-BOPS = {"+": "add", "-": "sub", "*": "mul", "<": "lt", "<=": "le", ">": "gt", ">=": "ge",
+BOPS = {"+": "add", "-": "sub", "*": "mul", "%": "rem", "<": "lt", "<=": "le", ">": "gt", ">=": "ge",
         "==": "eq", "!=": "ne"}
-ARITH = {"+", "-", "*"}
+ARITH = {"+", "-", "*", "%"}
+QUEUES = []          # message types, in queue order (--queues=A,B)
 
 
 class Refused(Exception):
@@ -39,6 +40,18 @@ class Printer:
         self.bodies = []      # (name, term): loop bodies, each its own definition
         self.nbodies = 0
         self.prefix = ""
+        self.ren = None       # original id -> printed id; None: collect the ids used
+        self.seen = []
+
+    def v(self, i):
+        """A variable id as printed: renumbered densely from --varbase, in order of id."""
+        if self.ren is None:
+            self.seen.append(i)
+            return i
+        return self.ren[i]
+
+    def vs(self, ids):
+        return "[" + ", ".join(str(self.v(i)) for i in ids) + "]"
 
     def body(self, n):
         """A loop body, printed as a definition of its own so that a proof can name it."""
@@ -77,7 +90,7 @@ class Printer:
     def n_Ident(self, n, t):
         if n["var"] is None:
             raise Refused(f"function value {n['fn']}")
-        return f"(.var {n['var']})"
+        return f"(.var {self.v(n['var'])})"
 
     def n_Dot(self, n, t):
         if n["variant"] >= 0:
@@ -129,8 +142,8 @@ class Printer:
         return f"(.mk {tag} {self.list([v for _, v in fields], self.value)})"
 
     def n_ArrayLit(self, n, t):
-        if n["fill"] or n["count"] or n["cap"]:
-            raise Refused("array fill or capacity literal")
+        if n["fill"] or n["count"]:
+            raise Refused("array fill literal")
         return f"(.arrLit {self.list(n['elems'], self.value)})"
 
     def args(self, n, spec):
@@ -142,9 +155,25 @@ class Printer:
         return "[" + ", ".join(out) + "]"
 
     def n_Call(self, n, t):
-        b = n["builtin"]
+        b, a = n["builtin"], n["args"]
         if b == "assert":
-            return f"(.assert {self.e(n['args'][0])})"
+            return f"(.assert {self.e(a[0])})"
+        if b == "push":
+            return f"(.push {self.cap(n)} {self.e(a[0])} {self.value(a[1])})"
+        if b == "clear":
+            self.cap(n)
+            return f"(.clear {self.e(a[0])})"
+        if b == "qput":
+            return f"(.eff (.qput {self.queue(a[0]['t'])}) [{self.value(a[0])}])"
+        if b == "qget":
+            return f"(.eff (.qget {self.queue(t)}) [])"
+        if b in ("thread_spawn", "thread_spawn_contained"):
+            if a[0].get("k") != "Ident" or a[0]["var"] is not None or n["spec"] is None:
+                raise Refused("spawn of a function value")
+            f = "spawn" if b == "thread_spawn" else "spawnC"
+            return f"(.eff (.{f} {n['spec']}) {self.list(a[1:], self.value)})"
+        if b == "thread_wait":
+            return f"(.eff .wait [{self.e(a[0])}])"
         if b is not None or n["fnval"]:
             raise Refused(f"builtin {b}" if b else "function value call")
         if n["dispatch"]:
@@ -153,6 +182,21 @@ class Printer:
         if n["spec"] is None:
             raise Refused("unresolved call")
         return f"(.call {n['spec']} {self.args(n, n['spec'])})"
+
+    def cap(self, n):
+        if n["cap"] < 0:
+            raise Refused(f"{n['builtin']} on an array of unknown capacity")
+        return n["cap"]
+
+    def queue(self, t):
+        if t not in QUEUES:
+            raise Refused(f"queue of type {t}")
+        return QUEUES.index(t)
+
+    def n_LoopExpr(self, n, t):
+        if n["hoists"]:
+            raise Refused("loop with hoisted reads")
+        return f"(.loopE {self.body(n['body'])})"
 
     def n_Block(self, n, t):
         return f"(.blk {self.list(n['stmts'])} {self.e(n['tail'])})"
@@ -168,7 +212,7 @@ class Printer:
             pat = (".wild" if a["wild"] else
                    f"(.tags {a['variants']})" if a["variants"] else
                    "(.ints [" + ", ".join(f"(({lo} : Int), ({hi} : Int))" for lo, hi in a["ranges"]) + "])")
-            b = f"(some {a['binder']})" if a["binder"] is not None else "none"
+            b = f"(some {self.v(a['binder'])})" if a["binder"] is not None else "none"
             arms.append(f"({pat}, {b}, {self.e(a['body'])})")
         return f"(.mtch {self.value(n['scrut'])} [{', '.join(arms)}])"
 
@@ -179,8 +223,8 @@ class Printer:
         if it["k"] == "RangeExpr" or it.get("t") in WIDTH:
             if it["k"] == "RangeExpr":
                 raise Refused("for over a range with a lower bound")
-            return f"(.forN {n['var']} {self.e(it)} {self.body(n['body'])})"
-        return f"(.forA {n['var']} {self.e(it)} {self.body(n['body'])})"
+            return f"(.forN {self.v(n['var'])} {self.e(it)} {self.body(n['body'])})"
+        return f"(.forA {self.v(n['var'])} {self.e(it)} {self.body(n['body'])})"
 
     def n_Return(self, n, t):
         if n["from"]:
@@ -200,7 +244,7 @@ class Printer:
             raise Refused("declaration without exactly one initializer")
         init = n["inits"][0]
         keep = len(n["defs"]) == 1 and is_ref(self.vars[n["defs"][0]]["type"])
-        return f"(.decl {n['defs']} {self.e(init) if keep else self.value(init)})"
+        return f"(.decl {self.vs(n['defs'])} {self.e(init) if keep else self.value(init)})"
 
     def n_Assign(self, n, t):
         if n["op"] != "=":
@@ -216,25 +260,37 @@ class Printer:
 
 
 def main(path, module, ns, file, *names):
+    opt = {k: v for k, _, v in (x[2:].partition("=") for x in names if x.startswith("--"))}
+    names = [x for x in names if not x.startswith("--")]
+    QUEUES[:] = opt["queues"].split(",") if "queues" in opt else []
+    base = opt.get("base")      # Module:Namespace whose `prog` serves every other id
     doc = json.load(open(path))
     pr = Printer(doc)
     specs = [s for s in doc["specs"] if s["file"] == file and s["name"] in names]
     missing = set(names) - {s["name"] for s in specs}
     if missing:
         raise Refused(f"no specialization of {sorted(missing)}")
-    out = [f"import Supervisor.GooseSem", "",
+    out = [f"import Supervisor.{base.split(':')[0] if base else 'GooseSem'}", "",
            f"/-! Generated by tools/ast2lean.py from `goose --ast-json` ({doc['stage']}) of `{file}`;",
            "do not edit. Each definition is one specialization: its parameters and body. -/", "",
            f"namespace {ns}", "open GS", ""]
+    if "varbase" in opt:          # a first pass collects the ids, the second prints them
+        for s in specs:
+            pr.prefix, pr.bodies, pr.nbodies = "", [], 0
+            pr.vs(s["params"]), pr.e(s["body"])
+        pr.ren = {i: int(opt["varbase"]) + k for k, i in enumerate(sorted(set(pr.seen)))}
+    else:
+        pr.ren = {i: i for i in doc and (v["id"] for v in doc["vars"])}
     for s in specs:
         pr.prefix, pr.bodies, pr.nbodies = f"sp{s['id']}", [], 0
         body = pr.e(s["body"])
         for name, term in pr.bodies:
             out += [f"/-- A loop body of specialization {s['id']}. -/", f"def {name} : E :=", f"  {term}", ""]
         out += [f"/-- `{s['name']}`, specialization {s['id']}. -/",
-                f"def sp{s['id']} : List Nat × E :=", f"  ({s['params']}, {body})", ""]
+                f"def sp{s['id']} : List Nat × E :=", f"  ({pr.vs(s['params'])}, {body})", ""]
     out += ["/-- The program: every specialization above, by id. -/", "def prog : Prog",
-            *[f"  | {s['id']} => some sp{s['id']}" for s in specs], "  | _ => none", "",
+            *[f"  | {s['id']} => some sp{s['id']}" for s in specs],
+            f"  | n => {base.split(':')[1]}.prog n" if base else "  | _ => none", "",
             f"end {ns}", ""]
     sys.stdout.write("\n".join(out))
 

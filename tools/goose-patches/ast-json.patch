@@ -1,9 +1,9 @@
 diff --git a/src/ast_json.h b/src/ast_json.h
 new file mode 100644
-index 00000000..2fe5cbcc
+index 00000000..cc5b3e48
 --- /dev/null
 +++ b/src/ast_json.h
-@@ -0,0 +1,266 @@
+@@ -0,0 +1,286 @@
 +// The checked program as JSON (--ast-json): every specialization of the
 +// program's own files, as the pass that follows the dump sees it. Taken after
 +// typecheck, and again after the optimizer and BCE, which is the tree codegen
@@ -53,6 +53,11 @@ index 00000000..2fe5cbcc
 +        string d;
 +        t->Dump(d);
 +        Str(d);
++    }
++    // The capacity of a limited array, through a reference: -1 if none is known.
++    static int64_t Cap(const TypeExpr *t) {
++        while (t && t->kind == TY_REF) t = t->ref->sub;
++        return t && t->kind == TY_ARRAY && t->arr->akind == A_LIMITED ? t->arr->size : -1;
 +    }
 +    int Var(const VarDef *v) {
 +        auto [it, fresh] = vids.emplace(v, (int)vars.size());
@@ -121,6 +126,8 @@ index 00000000..2fe5cbcc
 +                Key("dispatcharg"); Int(x->dispatcharg);
 +                Key("fnval"); Bool(x->fvbody != nullptr);
 +                Key("args"); Nodes(x->ArgNodes());
++                // push and clear: the capacity of the array they change.
++                Key("cap"); Int(x->ArgNodes().empty() ? -1 : Cap(x->ArgNodes()[0]->exprtype));
 +                break;
 +            }
 +            case NK_Index: {
@@ -169,6 +176,19 @@ index 00000000..2fe5cbcc
 +                Key("byref"); Bool(x->byref); Key("var"); VarRef(x->vdef);
 +                Key("ivar"); VarRef(x->idxdef); Key("iterkind"); Int(x->iterkind);
 +                Key("iter"); N(x->iter); Key("body"); N(x->body);
++                break;
++            }
++            case NK_LoopExpr: {
++                auto x = static_cast<const LoopExpr *>(n);
++                Key("hoists"); Int((int64_t)(x->hoistrefs.size() + x->hoistfields.size()));
++                Key("body"); N(x->body);
++                break;
++            }
++            case NK_While: {
++                auto x = static_cast<const While *>(n);
++                Key("hoists"); Int((int64_t)(x->hoistrefs.size() + x->hoistfields.size()));
++                Key("countdown"); Bool(x->countdown);
++                Key("cond"); N(x->cond); Key("body"); N(x->body);
 +                break;
 +            }
 +            case NK_Return: {

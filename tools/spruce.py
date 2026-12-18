@@ -460,7 +460,8 @@ THEOREMS = ("reachable_inv", "progress", "stuck_without_workers",
 OPT_THEOREMS = ("OptRefines.next_take_ok", "OptRefines.check_ok'", "OptRefines.decode_ok",
                 "OptRefines.apply_submit", "OptRefines.apply_take", "OptRefines.apply_complete",
                 "OptRefines.apply_crash", "OptRefines.apply_restart",
-                "OptCalls.receive_ok", "OptCalls.dispatch_ok")
+                "OptCalls.receive_ok", "OptCalls.dispatch_ok",
+                "OptThreads.alpha_ev", "OptThreads.emit_call", "OptThreads.monitor_obs")
 # Every audited theorem by its full name.
 AUDITED = tuple(f"Supervisor.{t}" for t in THEOREMS) + OPT_THEOREMS
 STANDARD_AXIOMS = {"propext", "Classical.choice", "Quot.sound"}
@@ -501,19 +502,25 @@ COREOPT_LEAN = ROOT / "proof" / "Supervisor" / "CoreOpt.lean"
 # The core's specializations that code generation emits on their own in the live
 # system (the rest are inlined into these or into the threads).
 OPT_SPECS = ("decode", "apply", "check", "receive", "dispatch", "next_take")
+THREADSOPT_LEAN = ROOT / "proof" / "Supervisor" / "ThreadsOpt.lean"
+# Printer arguments: the core's variables keep the ids its proofs name (from 56); the
+# threads' are renumbered above them, so the shared store keeps them apart.
+OPT_CORE = ("CoreOpt", "src/core.goose", *OPT_SPECS, "--varbase=56")
+OPT_THREADS = ("ThreadsOpt", "src/shell.goose", "worker", "monitor", "emit", "supervisor",
+               "--queues=Rec,Logged", "--base=CoreOpt:CoreOpt", "--varbase=200")
 
 
-def opt_translate(root: Path = ROOT, printer: Path = AST2LEAN) -> tuple[str | None, str]:
-    """The live system's core as code generation receives it: `goose --ast-json` after
-    the optimizer and BCE, at the build's inlining level, printed as `GS.E` terms."""
+def opt_translate(root: Path = ROOT, printer: Path = AST2LEAN, what: tuple = OPT_CORE) -> tuple[str | None, str]:
+    """The live system as code generation receives it: `goose --ast-json` after the
+    optimizer and BCE, at the build's inlining level, printed as `GS.E` terms."""
     with tempfile.TemporaryDirectory() as tmp:
         d = subprocess.run([os.environ.get("GOOSE", "goose"), "-O2", "--check", "--ast-json",
                             str(Path(tmp) / "sys"), "src/system.goose"],
                            capture_output=True, text=True, timeout=120, cwd=root)
         if d.returncode:
             return None, d.stdout + d.stderr
-        r = subprocess.run([sys.executable, "-I", str(printer), str(Path(tmp) / "sys.opt.json"), "Opt",
-                            "CoreOpt", "src/core.goose", *OPT_SPECS], capture_output=True, text=True, timeout=120)
+        r = subprocess.run([sys.executable, "-I", str(printer), str(Path(tmp) / "sys.opt.json"), "Opt", *what],
+                           capture_output=True, text=True, timeout=120)
     return (r.stdout if r.returncode == 0 else None), r.stderr
 
 
@@ -523,7 +530,8 @@ def goose_translations(translator: Path = GOOSE2LEAN, root: Path = ROOT, printer
     return [("src/core.goose", goose_translate(root / "src" / "core.goose", translator), CORE_LEAN),
             ("src/shell.goose", goose_translate(root / "src" / "shell.goose", translator,
                                                 THREAD_ARGS + CORE_DECLS + THREAD_DECLS), THREADS_LEAN),
-            ("src/system.goose -O2 (optimized core)", opt_translate(root, printer), COREOPT_LEAN)]
+            ("src/system.goose -O2 (optimized core)", opt_translate(root, printer), COREOPT_LEAN),
+            ("src/system.goose -O2 (optimized threads)", opt_translate(root, printer, OPT_THREADS), THREADSOPT_LEAN)]
 
 
 def translate(spec: Path, translator: Path = QNT2LEAN) -> tuple[str | None, str]:

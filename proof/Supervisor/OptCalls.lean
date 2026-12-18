@@ -17,7 +17,7 @@ open GS OptRefines Supervisor.CoreRefines
 `sh'`, and changes nothing outside `lo..hi` but `R`. `f` gives the store it leaves. -/
 def Does (n sp : Nat) (vs : List V) (lo hi : Nat) (sh : Core.Shell) (x : V) (sh' : Core.Shell) : Prop :=
   ∃ f : Store → Store, ∀ σ, σ R = encShell sh →
-    calls CoreOpt.prog (n + 1) sp vs σ = .ok (x, f σ) ∧ f σ R = encShell sh' ∧
+    calls CoreOpt.prog (n + 1) sp vs σ = .ok (.v x, f σ) ∧ f σ R = encShell sh' ∧
       ∀ j, j ≠ R → (j < lo ∨ hi < j) → f σ j = σ j
 
 theorem Does.mono {n sp vs lo hi lo' hi' sh x sh'} (h : Does n sp vs lo hi sh x sh')
@@ -33,7 +33,7 @@ def over (σ : Store) (lo hi : Nat) (x : V) (g : Store) : Store :=
 /-- A summary as one rewrite whose only side condition is the root. -/
 theorem Does.eq {n sp vs lo hi sh x sh'} (h : Does n sp vs lo hi sh x sh') :
     ∃ g : Store → Store, ∀ σ, σ R = encShell sh →
-      calls CoreOpt.prog (n + 1) sp vs σ = .ok (x, over σ lo hi (encShell sh') (g σ)) := by
+      calls CoreOpt.prog (n + 1) sp vs σ = .ok (.v x, over σ lo hi (encShell sh') (g σ)) := by
   obtain ⟨f, hf⟩ := h
   refine ⟨f, fun σ hσ => ?_⟩
   obtain ⟨e, hR, hfr⟩ := hf σ hσ
@@ -84,7 +84,7 @@ theorem does_of {α : Type} {n sp lo hi : Nat} {ps : List Nat} {body : E}
       (∀ j, j ≠ R → (j < lo ∨ hi < j) → σ1 j = σ j) ∧
       Ag sp lo hi encA σ1 (ev (calls CoreOpt.prog n) body σ1) (some (a, sh'))) :
     Does n sp vs lo hi sh (encA a) sh' := by
-  have e : ∀ σ, σ R = encShell sh → ∃ σ', calls CoreOpt.prog (n + 1) sp vs σ = .ok (encA a, σ') ∧
+  have e : ∀ σ, σ R = encShell sh → ∃ σ', calls CoreOpt.prog (n + 1) sp vs σ = .ok (.v (encA a), σ') ∧
       σ' R = encShell sh' ∧ ∀ j, j ≠ R → (j < lo ∨ hi < j) → σ' j = σ j := by
     intro σ hσ
     obtain ⟨σ1, hb, hf1, hag⟩ := h σ hσ
@@ -106,6 +106,7 @@ theorem does_of {α : Type} {n sp lo hi : Nat} {ps : List Nat} {body : E}
       · simp at ho
     | brk => simp [outVal] at ho
     | cont => simp [outVal] at ho
+    | halt => simp [outVal] at ho
   refine ⟨fun σ => if hσ : σ R = encShell sh then Classical.choose (e σ hσ) else σ, fun σ hσ => ?_⟩
   show _ ∧ _ ∧ _
   simp only [hσ, dite_true]

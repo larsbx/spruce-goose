@@ -81,7 +81,7 @@ def onShell {α : Type} (sh : Core.Shell) (x : Option (α × Core.Sup)) : Option
 syntax "gs" ("[" Lean.Parser.Tactic.simpLemma,* "]")? : tactic
 macro_rules
   | `(tactic| gs) => `(tactic| gs [])
-  | `(tactic| gs [$xs,*]) => `(tactic| simp [ev, seqV, seqS, seqL, seqP, arm, need, ret1, inRange,
+  | `(tactic| gs [$xs,*]) => `(tactic| simp [ev, ret, seqV, seqS, seqL, seqP, arm, need, ret1, inRange,
       bindAll, deref, getAt, setAt, asInt, asBool, asArr, asTag, fits, bop, veq, Pat.hit, upd, Ag, outVal,
       onShell, StateT.bind, StateT.get, StateT.set, StateT.pure, StateT.lift, StateT.map, StateT.run,
       bind, pure, get, set, getThe, MonadStateOf.get, MonadStateOf.set, Functor.map, held_eq, ite_app,

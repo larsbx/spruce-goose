@@ -71,7 +71,7 @@ def fits (w : Nat) (x : Int) : Bool :=
   w = 0 ∨ (-(2 ^ (w - 1) : Int) ≤ x ∧ x < 2 ^ (w - 1))
 
 inductive Bop where
-  | add | sub | mul | lt | le | gt | ge | eq | ne
+  | add | sub | mul | rem | lt | le | gt | ge | eq | ne
   deriving DecidableEq, Repr
 
 def veq : V → V → Bool
@@ -86,6 +86,7 @@ def bop (op : Bop) (w : Nat) : V → V → Except Fault V
     | .add => if fits w (x + y) then .ok (.int (x + y)) else .error .abort
     | .sub => if fits w (x - y) then .ok (.int (x - y)) else .error .abort
     | .mul => if fits w (x * y) then .ok (.int (x * y)) else .error .abort
+    | .rem => if y = 0 then .error .abort else .ok (.int (x % y))   -- Euclidean, as Goose's `%`
     | .lt => .ok (.bool (decide (x < y)))
     | .le => .ok (.bool (decide (x ≤ y)))
     | .gt => .ok (.bool (decide (x > y)))
@@ -108,6 +109,13 @@ def Pat.hit : Pat → V → Bool
   | .tags ts, .tag t _ => ts.contains t
   | .ints rs, .int i => rs.any fun r => decide (r.1 ≤ i ∧ i ≤ r.2)
   | _, _ => false
+
+/-- An effect of the runtime (§11.2): a message to the queue of type `q`, the next
+message from it, starting a thread on specialization `sp`, running one contained,
+and waiting for a contained one. -/
+inductive Fx where
+  | qput (q : Nat) | qget (q : Nat) | spawn (sp : Nat) | spawnC (sp : Nat) | wait
+  deriving DecidableEq, Repr
 
 /-- An expression or statement of the checked tree. -/
 inductive E where
@@ -141,6 +149,10 @@ inductive E where
   | inl (sp : Nat) (b : E)
   | assert (c : E)
   | arrLit (es : List E)
+  | eff (f : Fx) (args : List E)
+  | push (cap : Nat) (lv x : E)
+  | clear (lv : E)
+  | loopE (b : E)
   deriving Inhabited, Repr
 
 /-- How an expression ends: with a value, or abruptly. -/
@@ -149,6 +161,7 @@ inductive Out where
   | ret (t : Nat) (x : V)
   | brk
   | cont
+  | halt
   deriving Inhabited, Repr
 
 /-- A result: how the expression ended and the store after it, or a fault. -/
@@ -197,7 +210,7 @@ def bindAll (σ : Store) : List Nat → V → Option Store
   | _, _ => none
 
 /-- A specialization call: given its arguments and the store, its result. -/
-abbrev Calls := Nat → List V → Store → Except Fault (V × Store)
+abbrev Calls := Nat → List V → Store → Except Fault (Out × Store)
 
 /-- A `for` loop: the body's meaning, run on each element in turn until a `break`
 or a `return`. -/
@@ -207,6 +220,7 @@ def loop (body : V → Store → Res) : List V → Store → Res
       match body v σ with
       | .ok (.brk, σ) => ret1 σ .unit
       | .ok (.ret t r, σ) => .ok (.ret t r, σ)
+      | .ok (.halt, σ) => .ok (.halt, σ)
       | .ok (_, σ) => loop body vs σ
       | .error f => .error f
 
@@ -218,6 +232,70 @@ theorem mem_iota {k x : Int} : x ∈ iota k ↔ 0 ≤ x ∧ x < k := by
   constructor
   · rintro ⟨i, hi, rfl⟩; simp only [Int.ofNat_eq_natCast]; omega
   · intro h; exact ⟨x.toNat, by omega, by simp only [Int.ofNat_eq_natCast]; omega⟩
+
+/-! ## Effects
+
+A thread's effects are observed, not performed. The store holds its log of requests
+(`LOG`), the messages its `qget`s receive (`ORC`, an oracle), how many more effects it
+may perform (`BUDGET`), and the iteration bound of an unbounded `loop` (`FUEL`). An
+effect with no budget left, or a `qget` with the oracle exhausted, logs its request
+and ends the run with `halt`: the request is the thread's next action. So the run
+with the first `k` answers and budget `k` names the thread's `k+1`-th action, which is
+what `GooseRt.Run` observes of a thread. Running a contained worker and waiting for it
+are local: the worker has no effects. -/
+
+abbrev LOG : Nat := 2000000
+abbrev ORC : Nat := 2000001
+abbrev FUEL : Nat := 2000002
+abbrev BUDGET : Nat := 2000003
+
+/-- The requests a thread logs. -/
+def rqPut (q : Nat) (v : V) : V := .tag 0 [.int q, v]
+def rqSpawn (sp : Nat) (vs : List V) : V := .tag 1 [.int sp, .tup vs]
+def rqGet (q : Nat) : V := .tag 2 [.int q]
+
+def logs (σ : Store) (r : V) : Store :=
+  upd σ LOG (match σ LOG with | .arr xs => .arr (xs ++ [r]) | _ => .arr [r])
+
+/-- `loop { b }`, at most `n` iterations. -/
+def loopF (body : Store → Res) : Nat → Store → Res
+  | 0, σ => .ok (.halt, σ)
+  | n + 1, σ =>
+      match body σ with
+      | .ok (.brk, σ) => ret1 σ .unit
+      | .ok (.ret t r, σ) => .ok (.ret t r, σ)
+      | .ok (.halt, σ) => .ok (.halt, σ)
+      | .ok (_, σ) => loopF body n σ
+      | .error f => .error f
+
+/-- Perform a request: log it and spend one unit of budget; with none left, it is the
+next action. -/
+def perform (σ : Store) (r : V) (k : Store → Res) : Res :=
+  match σ BUDGET with
+  | .int b => if 0 < b then k (upd (logs σ r) BUDGET (.int (b - 1))) else .ok (.halt, logs σ r)
+  | _ => .ok (.halt, logs σ r)
+
+/-- An effect, on its evaluated arguments. -/
+def effect (c : Calls) : Fx → List V → Store → Res
+  | .qput q, [v], σ => need (deref σ v) fun v => perform σ (rqPut q v) fun σ => ret1 σ (.bool true)
+  | .qget q, [], σ => match σ ORC with
+      | .arr (m :: rest) => perform σ (rqGet q) fun σ => ret1 (upd σ ORC (.arr rest)) m
+      | _ => .ok (.halt, logs σ (rqGet q))
+  | .spawn sp, vs, σ => perform σ (rqSpawn sp vs) fun σ => ret1 σ (.int 0)
+  | .spawnC sp, vs, σ => match c sp vs σ with
+      | .ok (.v _, _) => ret1 σ (.bool true)
+      | .ok _ => .error .stuck
+      | .error .abort => ret1 σ (.bool false)
+      | .error f => .error f
+  | .wait, [.bool b], σ => ret1 σ (.bool b)
+  | _, _, _ => .error .stuck
+
+/-- A call's result, where its caller continues: its value, or a halt passed on. -/
+def ret (_ : Calls) : Except Fault (Out × Store) → Res
+  | .ok (.v x, σ) => ret1 σ x
+  | .ok (.halt, σ) => .ok (.halt, σ)
+  | .ok _ => .error .stuck
+  | .error f => .error f
 
 mutual
 /-- The meaning of an expression, given the meaning of calls. -/
@@ -248,15 +326,9 @@ def ev (c : Calls) : E → Store → Res
       if fits w i then ret1 σ (.int i) else .error (if chk then .abort else .ub)
   | .mk t fs, σ => seqL c fs σ fun vs σ => ret1 σ (.tag t vs)
   | .addr lv, σ => seqP c lv σ fun r p σ => ret1 σ (.ref r p)
-  | .call sp args, σ => seqL c args σ fun vs σ =>
-      match c sp vs σ with
-      | .ok (x, σ) => ret1 σ x
-      | .error f => .error f
+  | .call sp args, σ => seqL c args σ fun vs σ => ret c (c sp vs σ)
   | .disp k sps args, σ => seqL c args σ fun vs σ =>
-      need (deref σ (vs.getD k .unit) >>= asTag) fun (t, _) => need sps[t]? fun sp =>
-        match c sp vs σ with
-        | .ok (x, σ) => ret1 σ x
-        | .error f => .error f
+      need (deref σ (vs.getD k .unit) >>= asTag) fun (t, _) => need sps[t]? fun sp => ret c (c sp vs σ)
   | .blk ss tl, σ => seqS c ss σ (ev c tl)
   | .ite cd t f, σ => seqV (ev c cd σ) fun x σ => need (asBool x) fun x =>
       if x then ev c t σ else ev c f σ
@@ -283,6 +355,14 @@ def ev (c : Calls) : E → Store → Res
   | .assert cd, σ => seqV (ev c cd σ) fun x σ => need (asBool x) fun x =>
       if x then ret1 σ .unit else .error .abort
   | .arrLit es, σ => seqL c es σ fun vs σ => ret1 σ (.arr vs)
+  | .eff f args, σ => seqL c args σ fun vs σ => effect c f vs σ
+  | .push cap lv x, σ => seqP c lv σ fun r p σ => seqV (ev c x σ) fun xv σ => need (deref σ xv) fun xv =>
+      need (getAt (σ r) p >>= asArr) fun xs =>
+        if xs.length < cap then need (setAt (σ r) p (.arr (xs ++ [xv]))) fun v => ret1 (upd σ r v) .unit
+        else .error .abort
+  | .clear lv, σ => seqP c lv σ fun r p σ =>
+      need (getAt (σ r) p >>= asArr) fun _ => need (setAt (σ r) p (.arr [])) fun v => ret1 (upd σ r v) .unit
+  | .loopE b, σ => need (asInt (σ FUEL)) fun n => loopF (ev c b) n.toNat σ
 
 /-- Evaluate a list left to right; `k` receives the values (a reference stays one:
 where a value is wanted, the tree says `val`). -/
@@ -333,8 +413,9 @@ def calls (P : Prog) : Nat → Calls
         | none => .error .stuck
         | some σ =>
           match ev (calls P n) body σ with
-          | .ok (.v x, σ) => .ok (x, σ)
-          | .ok (.ret t x, σ) => if t = sp then .ok (x, σ) else .error .stuck
+          | .ok (.v x, σ) => .ok (.v x, σ)
+          | .ok (.ret t x, σ) => if t = sp then .ok (.v x, σ) else .error .stuck
+          | .ok (.halt, σ) => .ok (.halt, σ)
           | .ok _ => .error .stuck
           | .error f => .error f
 
