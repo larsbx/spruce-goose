@@ -43,6 +43,10 @@ class Translate(unittest.TestCase):
         out = tr("fn h(e: F.C) -> i32 { e.y } fn h(e: F.D) -> i32 { e.z }", "h")
         self.assertIn("def h : F → Option Int\n  | .C x => h_C x\n  | .D x => h_D x", out)
 
+    def test_not_applies_to_the_whole_call(self):
+        out = tr("fn z(x: i32) -> bool { (x == 0) } fn f(x: i32) -> bool { !z(x) }", "z", "f")
+        self.assertIn("let t1 ← z x\n  pure (!t1)", out)
+
     def test_output_is_deterministic(self):
         src = "fn a() -> i32 { 1 } fn b() -> i32 { 2 } fn c() -> i32 { (b() + a()) }"
         self.assertEqual(len({tr(src, "a", "b", "c") for _ in range(5)}), 1)

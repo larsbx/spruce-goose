@@ -122,6 +122,39 @@ def has_j (j : Int) : StateT Sup Option Bool := do
     else pure false
   pure t1
 
+def next_take : StateT Sup Option (Int × Int) := do
+  let mut w := (-(1 : Int))
+  let s ← get
+  for i in ((List.range (s.slot.length : Int).toNat).map Int.ofNat) do
+    let s ← get
+    let t1 ← idx s.slot i
+    let t2 ← is_idle t1
+    if t2 then
+      do
+        w := i
+        break
+  if (decide (w ≥ (0 : Int))) then
+    do
+      let s ← get
+      for j in ((List.range (s.job.length : Int).toNat).map Int.ofNat) do
+        let s ← get
+        let t3 ← idx s.job j
+        if (decide (t3 = JobSt.Ready)) then
+          do
+            return (w, j)
+      return ((-(1 : Int)), (-(1 : Int)))
+  else
+    do
+      return ((-(1 : Int)), (-(1 : Int)))
+
+def all_done : StateT Sup Option Bool := do
+  let s ← get
+  for x in s.job do
+    if (decide (x ≠ JobSt.Done)) then
+      do
+        return false
+  pure true
+
 def apply_Submit (e : Ev_Submit) : StateT Sup Option Bool := do
   let t1 ← has_j e.job
   let t3 ← if t1 then do
@@ -322,6 +355,52 @@ def step (r : Rec) : StateT Sup Option Bool := do
   else
     do
       return false
+
+def slot_code (x : Slot) : Option Int := do
+  match x with
+  | .Idle =>
+      do
+        pure (-(1 : Int))
+  | .Down =>
+      do
+        pure (-(2 : Int))
+  | .Busy b =>
+      do
+        pure b.job
+
+def job_code (x : JobSt) : Option Int := do
+  match x with
+  | .Unsubmitted =>
+      do
+        pure (0 : Int)
+  | .Ready =>
+      do
+        pure (1 : Int)
+  | .Running =>
+      do
+        pure (2 : Int)
+  | .Done =>
+      do
+        pure (3 : Int)
+
+def alpha (s : Sup) : StateT (List Int) Option Unit := do
+  let out ← get
+  set ([] : List Int)
+  let out ← get
+  set ((out ++ [s.crashes]) : List Int)
+  let out ← get
+  set ((out ++ [s.restarts]) : List Int)
+  for x in s.slot do
+    let out ← get
+    let t1 ← slot_code x
+    let out ← get
+    set ((out ++ [t1]) : List Int)
+  for x in s.job do
+    let out ← get
+    let t2 ← job_code x
+    let out ← get
+    set ((out ++ [t2]) : List Int)
+  pure ()
 
 def sup_new (nw : Int) (nj : Int) : Option Sup := do
   unless ((((decide (nw ≥ (1 : Int))) && (decide (nw ≤ MAXW))) && (decide (nj ≥ (1 : Int)))) && (decide (nj ≤ MAXJ))) do failure
