@@ -641,4 +641,111 @@ theorem b12_ev (n : Nat) (sh : Core.Shell) (σ : Store) (h204 : σ 204 = encShel
     · simp [hw0, need, asBool, seqS, seqV, ev]
 
 
+theorem loopF_s (body : Store → Res) (k : Nat) (σ : Store) :
+    loopF body (k + 1) σ = match body σ with
+      | .ok (.brk, σ) => ret1 σ .unit
+      | .ok (.ret t r, σ) => .ok (.ret t r, σ)
+      | .ok (.halt, σ) => .ok (.halt, σ)
+      | .ok (_, σ) => loopF body k σ
+      | .error f => .error f := rfl
+
+theorem logs_log (σ : Store) (rq : V) {pre : List V} (h : σ LOG = .arr pre) : logs σ rq LOG = .arr (pre ++ [rq]) := by
+  simp [logs, h, GS.upd]
+
+theorem pl_ne (τ : Store) (rq v : V) {i : Nat} (h1 : i ≠ LOG) (h2 : i ≠ BUDGET) :
+    GS.upd (logs τ rq) BUDGET v i = τ i := by
+  rw [su_ne _ _ h2]; exact su_ne _ _ h1
+
+theorem pl_log (τ : Store) (rq v : V) {pre : List V} (h : τ LOG = .arr pre) :
+    GS.upd (logs τ rq) BUDGET v LOG = .arr (pre ++ [rq]) := by
+  rw [su_ne _ _ (by decide)]; exact logs_log _ _ h
+
+/-- The `Logged` message of a take, and the supervisor's locals after it. -/
+def tkM (w j : Int) (sh : Core.Shell) : Threads.Logged := ⟨⟨Core.TAKE, w, j⟩, true, alist sh.s⟩
+
+def tkL (l : supervisorL) (w j a : Int) (sh : Core.Shell) : supervisorL :=
+  let r : Core.Rec := { kind := Core.TAKE, w := w, job := j }
+  { l with sh := sh, w := w, j := j, a := a, emit_r := r, emit_ok := true, emit_s := sh.s, emit_m := tkM w j sh }
+
+/-- The dispatch loop, run inside an iteration of the outer loop and continued by it. -/
+theorem inner (n F k bmax : Nat)
+    (hIH : ∀ b ≤ bmax, ∀ l O pre σ, SR l O b F pre σ →
+      Sim (Lo (calls CoreOpt.prog (n + 2)) k σ) pre (.supervisor .p3 l) O b) :
+    ∀ ki bi l O pre σ, bi ≤ bmax → bi < ki → SR l O bi F pre σ →
+      Sim (seqV (contL (calls CoreOpt.prog (n + 2)) k
+          (loopF (ev (calls CoreOpt.prog (n + 2)) CoreOpt.sp7_b12) ki σ))
+          (fun _ σ => Kend (calls CoreOpt.prog (n + 2)) σ)) pre (.supervisor .p6 l) O bi := by
+  intro ki
+  induction ki with
+  | zero => intro bi _ _ _ _ _ _ h; omega
+  | succ ki ih =>
+    intro bi l O pre σ hb hk H
+    obtain ⟨⟨w, j, a⟩, sh', hd⟩ : ∃ x sh', Core.dispatch.run l.sh = some (x, sh') := by
+      rcases dispatch_spec l.sh H.si.wf H.si.inv H.si.len with ⟨h, -⟩ | ⟨_, _, _, _, _, _, _, _, _, _, _, h⟩ <;>
+        exact ⟨_, _, h⟩
+    obtain ⟨hS', hcr, hw⟩ := disp_si H.si hd
+    obtain ⟨σd, hR, hK, hev⟩ := b12_ev n l.sh σ H.sh H.si H.pm hd
+    rw [loopF_s, hev]
+    by_cases hw0 : 0 ≤ w
+    · simp only [hw0, ite_true]
+      have hm6 : prog (.supervisor .p6 l) = some (.put (.Logged (tkM w j sh'))
+          (.supervisor .p7 (tkL l w j a sh'))) := by
+        simp [prog, supervisor_at, hd, show w ≥ 0 by omega, m_alpha _ hS'.wf, tkM, tkL]
+      have hl1 : σd LOG = .arr pre := by rw [hK LOG (by simp)]; exact H.log
+      have hb1 : σd BUDGET = .int bi := by rw [hK BUDGET (by simp)]; exact H.bud
+      have rq1 : rqPut 1 (encMsg (logged ⟨1, w, j⟩ true sh'.s)) =
+          rqPut (Msg.Logged (tkM w j sh')).q (encMsg (.Logged (tkM w j sh'))) := by
+        simp [logged, Msg.q, Core.TAKE, tkM]
+      cases bi with
+      | zero =>
+        rw [perform_h _ _ _ hb1]
+        refine sim_put0 hm6 ?_
+        simp [obsR, seqV, contL, logs_log _ _ hl1, asArr, rq1]
+      | succ bi =>
+        rw [perform_v _ _ _ _ hb1]
+        have hm7 : prog (.supervisor .p7 (tkL l w j a sh')) = some (.spawn (monSt w j a l.pm)
+            (.supervisor .p6 (tkL l w j a sh'))) := by
+          simp [prog, supervisor_at, tkL, monSt]
+        have hsp : spawnReq (monSt w j a l.pm) = some (rqSpawn 32 [.int w, .int j, .int a, .int l.pm]) := by
+          simp [spawnReq, monSt]
+        have hl2 := pl_log σd (rqPut 1 (encMsg (logged ⟨1, w, j⟩ true sh'.s))) (.int bi) hl1
+        have hb2 : GS.upd (logs σd (rqPut 1 (encMsg (logged ⟨1, w, j⟩ true sh'.s)))) BUDGET (.int bi) BUDGET =
+            .int bi := su_eq _ _ _
+        refine sim_put hm6 ?_
+        rw [← rq1]
+        cases bi with
+        | zero =>
+          rw [perform_h _ _ _ hb2]
+          refine sim_spawn0 hm7 hsp ?_
+          simp only [obsR, seqV, contL]
+          rw [logs_log _ _ hl2]; simp [asArr]
+        | succ bi =>
+          rw [perform_v _ _ _ _ hb2]
+          refine sim_spawn hm7 hsp ?_
+          refine ih bi _ O _ _ (by omega) (by omega) ?_
+          have hk : ∀ i, (Kp i ∨ i = ORC) → i ≠ LOG ∧ i ≠ BUDGET ∧ (Kp i ∨ i = LOG ∨ i = BUDGET ∨ i = ORC) := by
+            intro i hi; simp only [Kp, ORC, BUDGET, FUEL, LOG] at hi ⊢; omega
+          have hq : ∀ i, (Kp i ∨ i = ORC) → GS.upd (logs (GS.upd (logs σd
+              (rqPut 1 (encMsg (logged ⟨1, w, j⟩ true sh'.s)))) BUDGET (.int ((bi + 1 : Nat) : Int)))
+              (rqSpawn 32 [.int w, .int j, .int a, .int l.pm])) BUDGET (.int (bi : Int)) i = σ i := by
+            intro i hi
+            obtain ⟨h1, h2, h3⟩ := hk i hi
+            rw [pl_ne _ _ _ h1 h2, pl_ne _ _ _ h1 h2, hK i h3]
+          exact ⟨by rw [hq 202 (by simp [Kp])]; simpa [tkL] using H.live,
+            by rw [hq 203 (by simp [Kp])]; simpa [tkL] using H.pm,
+            by rw [pl_ne _ _ _ (by decide) (by decide), pl_ne _ _ _ (by decide) (by decide), hR]; simp [tkL],
+            by rw [hq ORC (by simp)]; exact H.orc, su_eq _ _ _,
+            by rw [hq FUEL (by simp [Kp])]; exact H.fuel,
+            by rw [pl_log _ _ _ hl2],
+            by simpa [tkL] using hS', H.kinds, by simpa [tkL, hcr] using H.crash⟩
+    · simp only [hw0, ite_false]
+      have hsh := hw (by omega); subst hsh
+      have hm : prog (.supervisor .p6 l) =
+          some (.next (.supervisor .p3 { l with sh := l.sh, w := w, j := j, a := a })) := by
+        simp [prog, supervisor_at, hd, show ¬ w ≥ 0 by omega]
+      refine sim_next hm (hIH bi hb _ O pre σd ?_)
+      exact ⟨by rw [hK 202 (by simp [Kp])]; exact H.live, by rw [hK 203 (by simp [Kp])]; exact H.pm, hR,
+        by rw [hK ORC (by simp)]; exact H.orc, by rw [hK BUDGET (by simp)]; exact H.bud,
+        by rw [hK FUEL (by simp [Kp])]; exact H.fuel, by rw [hK LOG (by simp)]; exact H.log, H.si, H.kinds, H.crash⟩
+
 end OptSup
