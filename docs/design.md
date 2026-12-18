@@ -88,7 +88,9 @@ the spec could not see it. Moving `Take` into the supervisor and making workers 
 removed that window by construction, with no change to the spec.
 3. **The trusted base** is the Goose compiler (~30k lines of C++, written largely by AI), gcc, and
    the Goose runtime's queues and threads. MBT and trace validation run the compiled binary, so they
-   test compiler and code together, on the paths they visit.
+   test compiler and code together, on the paths they visit. The core's *source* is proved against
+   the model (see "The Goose core, proved"), through `tools/goose2lean.py` and its stated
+   semantics; its compiled code is not.
 4. **Coverage is bounded.** MBT covers the seeds it is given, at 30–60 steps on 2w×3j and 3w×5j.
    Trace validation covers whatever schedules the OS produced. Neither gives exhaustive coverage of
    the implementation's state space.
@@ -248,6 +250,9 @@ structured `violation` status and a nonempty trace, rather than accepting any no
 | `qnt2lean-exclude-as-union` (translator) | re-translated, `Refinement.lean` fails |
 | `lean-sorry` (the induction step of `reachable_inv` replaced by `sorry`) | axiom audit (`sorryAx`) and `nanoda`, each on its own |
 | `lean-alpha-idle-down-swapped` (Lean α) | the proofs still build; conformance fails |
+| `core-crash-forgets-job` (`core.goose`: a crash no longer requeues) | re-translated, `CoreRefines.lean` fails |
+| `core-check-off-by-one` (`core.goose`: the accounting assert off by one) | re-translated, `CoreRefines.lean` fails (`check_ok`) |
+| `goose2lean-eager-and` (translator: `&&` evaluates both sides) | re-translated, `CoreRefines.lean` fails: an unguarded index can abort |
 | `outcome-from-wrong-worker` (shell) | live refusal: `Complete(0, j)` while worker 0 holds another job |
 | trace: state bit flipped, step dropped, probe answer flipped | Quint replay rejects each |
 | partial log: an outcome repeated, a crash after all work is done, an unknown worker | TLC finds no explaining behavior for any |
@@ -522,7 +527,7 @@ rather than the model; the byte equality with Goose is the part that tests the i
   elaborator:
   - `leanchecker` replays every module in Lean's kernel;
   - `nanoda`, an independent kernel written in Rust and shipped in the pinned toolchain, checks the
-    exported closure of the six main theorems (about 1,900 declarations) with only the standard
+    exported closure of the twelve main theorems (3,105 declarations) with only the standard
     axioms permitted, so a `sorry` fails there as well. `lean4lean`, also shipped, cannot read
     this Lean version's `.olean` files, so it is not used;
 - the wire codec in `Wire.lean`, which is not proved; conformance exercises it.
@@ -537,6 +542,48 @@ rather than the model; the byte equality with Goose is the part that tests the i
 The toolchain comes from `tools/fetch_lean.sh`: a pinned release archive with its SHA-256 in
 `tools/lean-pin.json`, cached in CI on that pin.
 
+## The Goose core, proved
+
+`tools/goose2lean.py` translates the functional core, `src/core.goose`, into a shallow Lean
+embedding (`proof/Supervisor/Core.lean`). It reads the compiler's own parse, printed back by
+`goose --dump`, so precedence and desugaring (`guard`, compound conditions) are the compiler's,
+and it refuses anything outside the subset the core uses rather than approximating it. Its
+semantics, stated once in its header and in `GooseRt.lean`:
+- a function with a reference parameter `s: Sup&` is a computation in `StateT Sup Option`; any
+  other is in `Option`; `none` is an abort (a failed `assert`, an index out of bounds);
+- `a[i]` and `a[i] = v` abort outside `0 ≤ i < len`, as Goose does; `&&`, `||` short-circuit;
+- integers are `Int`; enums with fields carry a structure per variant; the `apply(e: Ev.V, ..)`
+  overloads become `apply_V` and a dispatcher `apply`.
+
+`CoreRefines.lean` relates that code to the model through `abs : Sup → State`, the Lean twin of
+α (a job is ready, done or submitted by its `JobSt`; a slot maps to the model's slot). `GReach nw
+nj` is every state the code reaches from `sup_new nw nj` by `step` on **any** records. For every
+`nw`, `nj` and every such state `g`:
+
+| Theorem | Statement |
+|---|---|
+| `core_refines` | `Reachable nw nj (abs g)`, so `core_inv`: the model's `partition ∧ accounting` hold of `abs g` |
+| `core_never_aborts` | `(step r).run g ≠ none` for every record `r`: no `assert` fires (in `check` or `sup_new`), no index is out of bounds |
+| `core_step` | for `r.kind < PROBE`, `step r` returns `(b, g')` with `Wire.step (abs g) r = (abs g', b)`: the code accepts exactly what the model accepts and moves the abstraction exactly as the model does; a refusal leaves `g` unchanged |
+
+The proof goes event by event (`submit_spec` … `restart_spec`: each guard is equivalent to the
+model's, each update maps to the model's under `abs`), then `check_ok`: on a well-formed state
+whose abstraction satisfies the model's inductive invariant, `check`'s three loops count exactly
+the model's `downCount` and `holders`, so every assert holds. The core's runtime asserts are thus
+proved never to fire; in the live system they remain as a guard on what the proof does not cover.
+
+**Trusted, for this layer:**
+- `tools/goose2lean.py` and `GooseRt.lean`: their reading of the subset is Goose's semantics.
+  The code-to-model mutants show that the proof depends on what they emit, not that they are
+  right; the MBT byte equality between `lean_model` and Goose tests the same reading indirectly;
+- the compiler's parse (`--dump`), and everything after it: the C it emits, gcc, the runtime;
+- integer overflow, which is not modelled: `crashes` and `restarts` are `i32`, so the theorems
+  apply to runs with fewer than 2³¹ − 1 crashes. Array capacities (`..MAXW`, `..MAXJ`) are not
+  modelled either; `sup_new` asserts the sizes, and no later step changes a length.
+
+**Not covered:** α itself (`alpha`), the driver helpers `next_take` and `all_done`, and the shell:
+threads, queues, probe copies and the monitors. Those stay tested by MBT and trace validation.
+
 ## Next
 
 The earlier lists are done: ownership at dispatch (assumption 1), targeted coverage,
@@ -550,7 +597,15 @@ progress and liveness are proved for all W and J, and re-checked by an independe
 
 The model ↔ spec link is now a proof (`reach_iff`), resting on `tools/qnt2lean.py` and its
 stated semantics for the fragment. What remains is outside the model:
-- the translator's semantics agreeing with Quint's evaluator and Apalache on this fragment, which
-  is argued in its header, not proved;
-- refinement from Goose to the model, which stays tested (MBT, trace validation, and the
-  Lean–Goose byte equality).
+- the translator's semantics agreeing with Quint's own tools on this fragment. Against the
+  **evaluator** this is tested, through a chain:
+  - `reach_iff` proves the translation equal to the Lean `apply`;
+  - `make proof` tests `apply` against the evaluator. Every Lean conformance trace must pass the
+    Quint replay, step for step with α, and every refusal probe must agree on enabledness.
+
+  So a disagreement between the translator's reading and the evaluator, on any state or step the
+  15 seeds visit, fails `make proof`. Agreement with **Apalache and TLC**, which read the spec
+  through its TLA+ translation, is not tested, only argued in the translator's header;
+- refinement from Goose to the model: proved for the functional core's source (`core_step`,
+  through the stated translator); the shell, α and the compiled code stay tested (MBT, trace
+  validation, and the Lean–Goose byte equality).
