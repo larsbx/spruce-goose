@@ -27,53 +27,53 @@ structure Rec where
   kind : Int
   w : Int
   job : Int
-  deriving DecidableEq, Repr
+  deriving DecidableEq, Repr, Inhabited
 
 structure Slot_Busy where
   job : Int
-  deriving DecidableEq, Repr
+  deriving DecidableEq, Repr, Inhabited
 
 inductive Slot where
   | Idle
   | Busy (x : Slot_Busy)
   | Down
-  deriving DecidableEq, Repr
+  deriving DecidableEq, Repr, Inhabited
 
 inductive JobSt where
   | Unsubmitted
   | Ready
   | Running
   | Done
-  deriving DecidableEq, Repr
+  deriving DecidableEq, Repr, Inhabited
 
 structure Sup where
   slot : List Slot
   job : List JobSt
   crashes : Int
   restarts : Int
-  deriving DecidableEq, Repr
+  deriving DecidableEq, Repr, Inhabited
 
 structure Ev_Submit where
   job : Int
-  deriving DecidableEq, Repr
+  deriving DecidableEq, Repr, Inhabited
 
 structure Ev_Take where
   w : Int
   job : Int
-  deriving DecidableEq, Repr
+  deriving DecidableEq, Repr, Inhabited
 
 structure Ev_Complete where
   w : Int
   job : Int
-  deriving DecidableEq, Repr
+  deriving DecidableEq, Repr, Inhabited
 
 structure Ev_Crash where
   w : Int
-  deriving DecidableEq, Repr
+  deriving DecidableEq, Repr, Inhabited
 
 structure Ev_Restart where
   w : Int
-  deriving DecidableEq, Repr
+  deriving DecidableEq, Repr, Inhabited
 
 inductive Ev where
   | Submit (x : Ev_Submit)
@@ -81,13 +81,13 @@ inductive Ev where
   | Complete (x : Ev_Complete)
   | Crash (x : Ev_Crash)
   | Restart (x : Ev_Restart)
-  deriving DecidableEq, Repr
+  deriving DecidableEq, Repr, Inhabited
 
 structure Shell where
   s : Sup
   attempts : List Int
   pending : Int
-  deriving DecidableEq, Repr
+  deriving DecidableEq, Repr, Inhabited
 
 def held (x : Slot) : Option Int := do
   match x with

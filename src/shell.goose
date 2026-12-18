@@ -19,7 +19,7 @@ import core;
 import wire;
 import std;
 
-struct Logged { rec: Rec, ok: bool, v: i32[..K_MAX] }
+struct Logged { ev: Rec, ok: bool, v: i32[..K_MAX] }
 
 // Fault injection: job j crashes its worker on its first attempt iff
 // pm > 0 and j % pm == pm - 1.
@@ -40,7 +40,7 @@ thread_fn monitor(w: i32, job: i32, attempt: i32, pm: i64) {
 }
 
 fn emit(r: Rec, ok: bool, s: Sup&) {
-    var m = Logged { rec: r, ok: ok, v: [] };
+    var m = Logged { ev: r, ok: ok, v: [] };
     alpha(s, m.v);
     qput(m);
 }
@@ -76,16 +76,23 @@ thread_fn supervisor(nw: i64, nj: i64, live: bool, pm: i64) {
     emit(Rec { kind: END, w: -1, job: -1 }, true, sh.s);
 }
 
+// main's share of the protocol: every job is queued before the supervisor
+// starts. Returns the supervisor's id, for main to wait on.
+fn start(nw: i64, nj: i64, pm: i64) -> i64 {
+    for j in nj { qput(Rec { kind: SUBMIT, w: -1, job: j as i32 }); }
+    thread_spawn(supervisor, nw, nj, true, pm)
+}
+
 // Drain Logged messages until END into the trace arrays. Returns the number
 // of refused events; a refused probe is an answer, not a refusal.
 fn collect(steps: Step[>..]&, states: i32[>..]&) -> i64 {
     var refused = 0;
     loop {
         let m = qget<Logged>();
-        guard m.rec.kind != END else { return refused; }
-        if m.rec.kind != INIT {
-            steps.push(Step { kind: m.rec.kind, w: m.rec.w, job: m.rec.job, ok: if m.ok { 1 } else { 0 } });
-            if !m.ok && m.rec.kind < PROBE { refused++; }
+        guard m.ev.kind != END else { return refused; }
+        if m.ev.kind != INIT {
+            steps.push(Step { kind: m.ev.kind, w: m.ev.w, job: m.ev.job, ok: if m.ok { 1 } else { 0 } });
+            if !m.ok && m.ev.kind < PROBE { refused++; }
         }
         for x in m.v { states.push(x); }
     }

@@ -19,8 +19,7 @@ fn main() {
     let pm = arg_int(3);
     var out: u8[>..] = [];
     arg(4, out);
-    for j in nj { qput(Rec { kind: SUBMIT, w: -1, job: j as i32 }); }
-    let sup = thread_spawn(supervisor, nw, nj, true, pm);
+    let sup = start(nw, nj, pm);
     var steps: Step[>..] = [];
     var states: i32[>..] = [];
     let refused = collect(steps, states);

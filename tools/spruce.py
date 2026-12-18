@@ -453,7 +453,8 @@ THEOREMS = ("reachable_inv", "progress", "stuck_without_workers",
             "CoreRefines.core_step", "CoreRefines.core_alpha", "CoreRefines.next_take_accepted",
             "CoreRefines.next_take_eager", "CoreRefines.all_done_iff",
             "Live.shell_safe", "Live.shell_refines", "Live.shell_progress", "Live.shell_settled",
-            "Live.shell_terminates", "Live.shell_infinite_runs_crash")
+            "Live.shell_terminates", "Live.shell_infinite_runs_crash",
+            "Sys.sys_safe", "Sys.sys_refines", "Sys.sys_settled")
 STANDARD_AXIOMS = {"propext", "Classical.choice", "Quot.sound"}
 
 
@@ -468,16 +469,30 @@ CORE_DECLS = ("MAXW", "MAXJ", "SUBMIT", "TAKE", "COMPLETE", "CRASH", "RESTART", 
               "Shell", "shell_new", "finished", "receive", "dispatch")
 
 
-def goose_translate(core: Path, translator: Path = GOOSE2LEAN) -> tuple[str | None, str]:
-    """The Goose core to Lean: the compiler parses (`goose --dump`), the translator
-    maps the core's declarations to Lean. (text, log); text is None on failure."""
+THREADS_LEAN = ROOT / "proof" / "Supervisor" / "Threads.lean"
+# The shell's threads: machines, functions inlined into them, and its own pure declarations.
+THREAD_ARGS = ("--threads", "start,supervisor,monitor", "emit", "K_MAX,INIT,END,PROBE,Logged,poisoned,worker")
+THREAD_DECLS = ("K_MAX", "INIT", "END", "PROBE", "Logged", "poisoned", "worker", "monitor", "emit",
+                "supervisor", "start")
+
+
+def goose_translate(core: Path, translator: Path = GOOSE2LEAN, args: tuple = CORE_DECLS) -> tuple[str | None, str]:
+    """Goose to Lean: the compiler parses (`goose --dump`), the translator maps the
+    named declarations to Lean. (text, log); text is None on failure."""
     d = subprocess.run([os.environ.get("GOOSE", "goose"), "--dump", str(core)],
                        capture_output=True, text=True, timeout=120)
     if d.returncode:
         return None, d.stdout + d.stderr
-    r = subprocess.run([sys.executable, "-I", str(translator), "-", *CORE_DECLS],
+    r = subprocess.run([sys.executable, "-I", str(translator), "-", *args],
                        input=d.stdout, capture_output=True, text=True, timeout=120)
     return (r.stdout if r.returncode == 0 else None), r.stderr
+
+
+def goose_translations(translator: Path = GOOSE2LEAN, root: Path = ROOT) -> list:
+    """(source, (text, log), destination) for the core and for the shell's threads."""
+    return [("src/core.goose", goose_translate(root / "src" / "core.goose", translator), CORE_LEAN),
+            ("src/shell.goose", goose_translate(root / "src" / "shell.goose", translator,
+                                                THREAD_ARGS + CORE_DECLS + THREAD_DECLS), THREADS_LEAN)]
 
 
 def translate(spec: Path, translator: Path = QNT2LEAN) -> tuple[str | None, str]:
@@ -885,17 +900,17 @@ def main(argv=None) -> int:
         QUINT_LEAN.write_text(lean)
         return 0
     if a.cmd == "goose2lean":
-        lean, log = goose_translate(ROOT / "src" / "core.goose")
-        if lean is None:
-            print(log)
-            return 1
-        CORE_LEAN.write_text(lean)
+        for _, (lean, log), dst in goose_translations():
+            if lean is None:
+                print(log)
+                return 1
+            dst.write_text(lean)
         return 0
     if a.cmd == "lean":
         a.driver = a.driver or LEAN_MODEL
         for src, (lean, log), dst, cmd in (
                 ("spec/supervisor.qnt", translate(SPEC / "supervisor.qnt"), QUINT_LEAN, "qnt2lean"),
-                ("src/core.goose", goose_translate(ROOT / "src" / "core.goose"), CORE_LEAN, "goose2lean")):
+                *((src, tl, dst, "goose2lean") for src, tl, dst in goose_translations())):
             fresh = lean is not None and lean == dst.read_text()
             print(f"lean translation of {src}: {'current' if fresh else 'STALE or FAILED'}")
             if not fresh:
