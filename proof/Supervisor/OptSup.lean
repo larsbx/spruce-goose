@@ -1034,4 +1034,274 @@ theorem outer (n F : Nat) : ∀ b k l O pre σ, b < k → b < F → SR l O b F p
       (by rw [F1 _ (by decide) (by decide) (by decide)]; exact H.bud)
       (by rw [F1 _ (by decide) (by decide) (by decide)]; exact H.log)
 
+/-! ## The prologue: `shell_new`, inlined -/
+
+/-- A counted loop whose body pushes the constant `w` onto field `f` of local `v`. -/
+theorem push_loop (c : Calls) (v x cap f : Nat) (e : E) (w : V) (he : ∀ σ, ev c e σ = .ok (.v w, σ))
+    (hw : ∀ σ, deref σ w = some w) (hvx : v ≠ x) (t : Nat) (fs : List V) (xs : List V) (m : Nat)
+    (hf : f < fs.length) (hfx : fs[f] = .arr xs) (hcap : xs.length + m ≤ cap) :
+    ∀ σ, σ v = .tag t fs → ∃ σ', loop (fun u σ => ev c (.blk [.push cap (.fld (.var v) f) e] (.lit .unit)) (GS.upd σ x u))
+      ((iota m).map V.int) σ = .ok (.v .unit, σ') ∧
+      σ' v = .tag t (fs.set f (.arr (xs ++ List.replicate m w))) ∧ (0 < m → σ' x = .int (m - 1 : Nat)) ∧
+      ∀ i, i ≠ v → i ≠ x → σ' i = σ i := by
+  intro σ hv
+  have := loop_inv (iota m) V.int (fun u σ => ev c (.blk [.push cap (.fld (.var v) f) e] (.lit .unit)) (GS.upd σ x u))
+    (fun k τ => τ v = .tag t (fs.set f (.arr (xs ++ List.replicate k w))) ∧ (0 < k → τ x = .int (k - 1 : Nat)) ∧
+      ∀ i, i ≠ v → i ≠ x → τ i = σ i)
+    (by
+      rintro k hk τ ⟨h1, -, h2⟩
+      have hk' : k < m := by simpa [iota] using hk
+      refine ⟨GS.upd (GS.upd τ x (.int (iota m)[k])) v (.tag t (fs.set f (.arr (xs ++ List.replicate (k + 1) w)))), ?_,
+        su_eq _ _ _, fun _ => by rw [su_ne _ _ (Ne.symm hvx), su_eq]; simp [iota], ?_⟩
+      · have hv' : GS.upd τ x (.int (iota m)[k]) v = .tag t (fs.set f (.arr (xs ++ List.replicate k w))) := by
+          rw [su_ne _ _ hvx]; exact h1
+        have hl : xs.length + k < cap := by omega
+        simp [ev, seqS, seqV, seqP, hv', he, hw, getAt, GS.setAt, hf, asArr, ret1, need, List.getElem_set, hl,
+          List.replicate_succ', List.set_set]
+      · intro i hi hix; rw [su_ne _ _ hi, su_ne _ _ hix]; exact h2 i hi hix)
+    σ ⟨by rw [hv]; simp only [List.replicate_zero, List.append_nil, ← hfx, List.set_getElem_self], by omega,
+      fun _ _ _ => rfl⟩
+  obtain ⟨σ', h1, h2, h3, h4⟩ := this
+  exact ⟨σ', h1, by simpa [iota] using h2, by simpa [iota] using h3, h4⟩
+
+/-- The same loop as a `for i in 0..m`, its exact store after. -/
+theorem forN_push (c : Calls) (v x y cap f : Nat) (e : E) (w : V) (he : ∀ σ, ev c e σ = .ok (.v w, σ))
+    (hw : ∀ σ, deref σ w = some w) (hvx : v ≠ x) (t : Nat) (fs : List V) (xs : List V) (m : Nat) (hm : 0 < m)
+    (hf : f < fs.length) (hfx : fs[f] = .arr xs) (hcap : xs.length + m ≤ cap) (σ : Store)
+    (hv : σ v = .tag t fs) (hy : σ y = .int m) :
+    ev c (.forN x (.var y) (.blk [.push cap (.fld (.var v) f) e] (.lit .unit))) σ =
+      .ok (.v .unit, GS.upd (GS.upd σ x (.int (m - 1 : Nat))) v (.tag t (fs.set f (.arr (xs ++ List.replicate m w))))) := by
+  obtain ⟨σ', h1, h2, h3, h4⟩ := push_loop c v x cap f e w he hw hvx t fs xs m hf hfx hcap σ hv
+  have : σ' = GS.upd (GS.upd σ x (.int (m - 1 : Nat))) v (.tag t (fs.set f (.arr (xs ++ List.replicate m w)))) := by
+    funext i
+    by_cases hi : i = v
+    · subst hi; rw [su_eq]; exact h2
+    by_cases hix : i = x
+    · subst hix; rw [su_ne _ _ hi, su_eq]; exact h3 hm
+    rw [su_ne _ _ hi, su_ne _ _ hix]; exact h4 i hi hix
+  subst this
+  rw [ev]; simp only [ev, seqV, hy, need, deref, Option.bind, asInt]
+  simp only [ret1, bind, Option.bind, asInt, Int.toNat_natCast]
+  exact h1
+
+def shell0 (W J : Nat) : Core.Shell := ⟨sup0 W J, List.replicate J 0, 0⟩
+
+theorem ev_decl1 (c : Calls) (x : Nat) (e : E) (σ : Store) :
+    ev c (.decl [x] e) σ = seqV (ev c e σ) (fun v σ => ret1 (GS.upd σ x v) .unit) := by
+  simp [ev, bindAll, need]
+
+def supNewE : E := .inl 9 (.blk [(.decl [208] (.var 205)), (.decl [209] (.var 206)), (.assert (.and (.and (.and
+      (.bin .ge 0 (.var 208) (.lit (.int (1 : Int)))) (.bin .le 0 (.var 208) (.lit (.int (16 : Int)))))
+      (.bin .ge 0 (.var 209) (.lit (.int (1 : Int))))) (.bin .le 0 (.var 209) (.lit (.int (64 : Int)))))),
+      (.decl [210] (.mk 0 [(.arrLit []), (.arrLit []), (.lit (.int (0 : Int))), (.lit (.int (0 : Int)))])),
+      (.forN 211 (.var 208) CoreOpt.sp7_b0), (.forN 212 (.var 209) CoreOpt.sp7_b1), (.ret 9 [(.var 210)])] (.lit .unit))
+
+theorem shellNew_eq : shellNewE = .inl 8 (.blk [(.decl [205] (.var 200)), (.decl [206] (.var 201)),
+    (.decl [207] (.mk 0 [supNewE, (.arrLit []), (.lit (.int (0 : Int)))])), (.forN 213 (.var 206) CoreOpt.sp7_b2)]
+    (.var 207)) := rfl
+
+/-- `sup_new`'s body, inlined: after its `return`, `sup0`. -/
+theorem supNew_ev (c : Calls) (σ : Store) (W J : Nat) (h0 : σ 205 = .int W) (h1 : σ 206 = .int J)
+    (hW : 1 ≤ W ∧ W ≤ 16) (hJ : 1 ≤ J ∧ J ≤ 64) :
+    ∃ σ', ev c supNewE σ = .ok (.v (encSup (sup0 W J)), σ') ∧ ∀ i, (i < 208 ∨ 212 < i) → σ' i = σ i := by
+  have a1 : (1 : Int) ≤ W := by omega
+  have a2 : (W : Int) ≤ 16 := by omega
+  have a3 : (1 : Int) ≤ J := by omega
+  have a4 : (J : Int) ≤ 64 := by omega
+  rw [supNewE, ev_inl, ev_blk]
+  simp only [CoreOpt.sp7_b0, CoreOpt.sp7_b1]
+  rw [seqS_v (show ev c (.decl [208] (.var 205)) σ = .ok (.v .unit, GS.upd σ 208 (.int W)) by
+    simp [ev_decl1, ev, h0, seqV, ret1, bindAll, need])]
+  rw [seqS_v (show ev c (.decl [209] (.var 206)) (GS.upd σ 208 (.int W)) =
+    .ok (.v .unit, GS.upd (GS.upd σ 208 (.int W)) 209 (.int J)) by
+    simp [ev_decl1, ev, h1, seqV, ret1, bindAll, need, su_ne _ _ (show (206 : Nat) ≠ 208 by decide)])]
+  rw [seqS_v (show ev c (.assert _) (GS.upd (GS.upd σ 208 (.int W)) 209 (.int J)) =
+    .ok (.v .unit, GS.upd (GS.upd σ 208 (.int W)) 209 (.int J)) by
+    simp [ev, seqV, ret1, need, deref, bop, asBool, GS.upd, a1, a2, a3, a4])]
+  rw [seqS_v (show ev c (.decl [210] _) (GS.upd (GS.upd σ 208 (.int W)) 209 (.int J)) =
+    .ok (.v .unit, GS.upd (GS.upd (GS.upd σ 208 (.int W)) 209 (.int J)) 210 (.tag 0 [.arr [], .arr [], .int 0, .int 0])) by
+    simp [ev_decl1, ev, seqV, seqL, ret1, bindAll, need])]
+  rw [seqS_v (forN_push c 210 211 208 16 0 (.mk 0 []) (.tag 0 []) (fun _ => rfl) (fun _ => rfl) (by decide) 0
+    [.arr [], .arr [], .int 0, .int 0] [] W (by omega) (by simp) rfl (by simp; omega) _ (su_eq _ _ _)
+    (by simp [GS.upd]))]
+  rw [seqS_v (forN_push c 210 212 209 64 1 (.mk 0 []) (.tag 0 []) (fun _ => rfl) (fun _ => rfl) (by decide) 0
+    _ [] J (by omega) (by simp) rfl (by simp; omega) _ (su_eq _ _ _) (by simp [GS.upd]))]
+  refine ⟨_, by simp [seqS, seqV, seqL, ev, ret1, su_eq, encSup, sup0, encSlot, encJob, List.map_replicate]; rfl, ?_⟩
+  intro i hi
+  simp only [GS.upd, show i ≠ 208 by omega, show i ≠ 209 by omega, show i ≠ 210 by omega, show i ≠ 211 by omega,
+    show i ≠ 212 by omega, ite_false]
+
+theorem shellNew_ev (c : Calls) (σ : Store) (W J : Nat) (h0 : σ 200 = .int W) (h1 : σ 201 = .int J)
+    (hW : 1 ≤ W ∧ W ≤ 16) (hJ : 1 ≤ J ∧ J ≤ 64) :
+    ∃ σ', ev c shellNewE σ = .ok (.v (encShell (shell0 W J)), σ') ∧ ∀ i, (i < 205 ∨ 213 < i) → σ' i = σ i := by
+  rw [shellNew_eq, ev_inl, ev_blk]
+  simp only [CoreOpt.sp7_b2]
+  rw [seqS_v (show ev c (.decl [205] (.var 200)) σ = .ok (.v .unit, GS.upd σ 205 (.int W)) by
+    simp [ev_decl1, ev, h0, seqV, ret1, bindAll, need])]
+  rw [seqS_v (show ev c (.decl [206] (.var 201)) (GS.upd σ 205 (.int W)) =
+    .ok (.v .unit, GS.upd (GS.upd σ 205 (.int W)) 206 (.int J)) by
+    simp [ev_decl1, ev, h1, seqV, ret1, bindAll, need, su_ne _ _ (show (201 : Nat) ≠ 205 by decide)])]
+  obtain ⟨σs, hs, hsf⟩ := supNew_ev c (GS.upd (GS.upd σ 205 (.int W)) 206 (.int J)) W J
+    (by simp [GS.upd]) (su_eq _ _ _) hW hJ
+  rw [seqS_v (show ev c (.decl [207] (.mk 0 [supNewE, (.arrLit []), (.lit (.int (0 : Int)))]))
+      (GS.upd (GS.upd σ 205 (.int W)) 206 (.int J)) =
+    .ok (.v .unit, GS.upd σs 207 (.tag 0 [encSup (sup0 W J), .arr [], .int 0])) by
+    simp [ev_decl1, ev, seqV, seqL, ret1, bindAll, need, hs])]
+  have h206 : GS.upd σs 207 (.tag 0 [encSup (sup0 W J), .arr [], .int 0]) 206 = .int J := by
+    rw [su_ne _ _ (by decide), hsf 206 (by omega), su_eq]
+  rw [seqS_v (forN_push c 207 213 206 64 1 (.lit (.int 0)) (.int 0) (fun _ => rfl) (fun _ => rfl) (by decide) 0
+    _ [] J (by omega) (by simp) rfl (by simp; omega) _ (su_eq _ _ _) h206)]
+  refine ⟨_, by simp [seqS, ev, ret1, su_eq, encShell, shell0]; rfl, ?_⟩
+  intro i hi
+  rw [su_ne _ _ (by omega), su_ne _ _ (by omega), su_ne _ _ (by omega), hsf i (by omega)]
+  simp only [GS.upd, show i ≠ 205 by omega, show i ≠ 206 by omega, ite_false]
+
+/-- Out-of-range sizes fail `sup_new`'s `assert`. -/
+theorem shellNew_abort (c : Calls) (σ : Store) (nw nj : Int) (h0 : σ 200 = .int nw) (h1 : σ 201 = .int nj)
+    (hb : ¬((1 ≤ nw ∧ nw ≤ 16) ∧ (1 ≤ nj ∧ nj ≤ 64))) : ev c shellNewE σ = .error .abort := by
+  have hs : ev c supNewE (GS.upd (GS.upd σ 205 (.int nw)) 206 (.int nj)) = .error .abort := by
+    rw [supNewE, ev_inl, ev_blk]
+    rw [seqS_v (show ev c (.decl [208] (.var 205)) _ = .ok (.v .unit, GS.upd (GS.upd (GS.upd σ 205 (.int nw)) 206 (.int nj)) 208 (.int nw)) by
+      simp [ev_decl1, ev, seqV, ret1, bindAll, need, GS.upd])]
+    rw [seqS_v (show ev c (.decl [209] (.var 206)) _ = .ok (.v .unit, GS.upd (GS.upd (GS.upd (GS.upd σ 205 (.int nw)) 206 (.int nj)) 208 (.int nw)) 209 (.int nj)) by
+      simp [ev_decl1, ev, seqV, ret1, bindAll, need, GS.upd])]
+    rw [seqS_o (r := .error .abort) (by
+      simp only [ev, seqV, ret1, need, deref, bop, asBool, GS.upd]
+      by_cases a1 : 1 ≤ nw <;> by_cases a2 : nw ≤ 16 <;> by_cases a3 : 1 ≤ nj <;> by_cases a4 : nj ≤ 64 <;>
+        simp [a1, a2, a3, a4, GS.upd] <;> omega) (by simp)]
+  rw [shellNew_eq, ev_inl, ev_blk]
+  rw [seqS_v (show ev c (.decl [205] (.var 200)) σ = .ok (.v .unit, GS.upd σ 205 (.int nw)) by
+    simp [ev_decl1, ev, h0, seqV, ret1, bindAll, need])]
+  rw [seqS_v (show ev c (.decl [206] (.var 201)) (GS.upd σ 205 (.int nw)) =
+    .ok (.v .unit, GS.upd (GS.upd σ 205 (.int nw)) 206 (.int nj)) by
+    simp [ev_decl1, ev, h1, seqV, ret1, bindAll, need, su_ne _ _ (show (201 : Nat) ≠ 205 by decide)])]
+  rw [seqS_o (r := .error .abort) (by simp [ev_decl1, ev, seqV, seqL, hs]) (by simp)]
+
+/-! ## The whole thread -/
+
+/-- The supervisor's machine state on spawn. -/
+def supSt (nw nj : Int) (live : Bool) (pm : Int) : St :=
+  .supervisor .p0 { (default : supervisorL) with nw := nw, nj := nj, live := live, pm := pm }
+
+def p0L (l : supervisorL) (sh : Core.Shell) : supervisorL :=
+  let r : Core.Rec := ⟨Threads.INIT, -1, -1⟩
+  { l with sh := sh, emit_r := r, emit_ok := true, emit_s := sh.s, emit_m := ⟨r, true, alist sh.s⟩ }
+
+theorem m_p0 (l : supervisorL) (sh : Core.Shell) (h : Core.shell_new l.nw l.nj = some sh) (hW : WF sh.s) :
+    ∃ l', prog (.supervisor .p0 l) = some (.put (logged ⟨Threads.INIT, -1, -1⟩ true sh.s) (.supervisor .p3 l')) ∧
+      l'.sh = sh ∧ l'.live = l.live ∧ l'.pm = l.pm :=
+  ⟨p0L l sh, by simp [prog, supervisor_at, h, m_alpha _ hW, logged, p0L], rfl, rfl, rfl⟩
+
+theorem m_p0_none (l : supervisorL) (h : Core.shell_new l.nw l.nj = none) : prog (.supervisor .p0 l) = none := by
+  simp [prog, supervisor_at, h]
+
+theorem SI_shell0 {W J : Nat} (hW : 1 ≤ W ∧ W ≤ 16) (hJ : 1 ≤ J ∧ J ≤ 64) : SI (shell0 W J) :=
+  ⟨WF_sup0 (by omega) (by omega), by rw [show (shell0 W J).s = sup0 W J from rfl, abs_sup0]; exact Supervisor.init_Inv W J,
+    ⟨by simp [shell0, sup0], by simp [shell0, sup0]⟩, by simp [shell0, sup0]⟩
+
+theorem shell_new_eq {W J : Nat} (hW : 1 ≤ W ∧ W ≤ 16) (hJ : 1 ≤ J ∧ J ≤ 64) :
+    Core.shell_new W J = some (shell0 W J) := by
+  have hs := sup_new_eq (nw := W) (nj := J) (by simp [Core.MAXW]; omega) (by simp [Core.MAXJ]; omega)
+  simp only [Int.toNat_natCast] at hs
+  have hrep : ∀ n (y : Core.Shell), Nat.repeat (fun y : Core.Shell => { y with attempts := y.attempts ++ [(0 : Int)] }) n y =
+      { y with attempts := y.attempts ++ List.replicate n 0 } := by
+    intro n y; induction n with
+    | zero => simp [Nat.repeat]
+    | succ n ih => simp [Nat.repeat, ih, List.replicate_succ']
+  have hl := forIn_pushc (List.range J) ({ s := sup0 W J, attempts := [], pending := 0 } : Core.Shell) Core.MAXJ
+    (·.attempts) (fun y t => { y with attempts := t }) (0 : Int) (fun _ _ => rfl) (by simp [Core.MAXJ]; omega)
+  simp only [List.length_range, hrep, List.nil_append] at hl
+  simp [Core.shell_new, hs, hl, shell0]
+
+/-- The thread's store after binding its parameters. -/
+def σI (nw nj : Int) (live : Bool) (pm : Int) (O : List Core.Rec) (b F : Nat) : Store :=
+  GS.upd (GS.upd (GS.upd (GS.upd (σ0 O b F) 200 (.int nw)) 201 (.int nj)) 202 (.bool live)) 203 (.int pm)
+
+theorem oobs_sup (n : Nat) (nw nj : Int) (live : Bool) (pm : Int) (O : List Core.Rec) (b F : Nat) :
+    oobs n 7 [.int nw, .int nj, .bool live, .int pm] O b F = obsR (ev (calls CoreOpt.prog n) CoreOpt.sp7.2
+      (σI nw nj live pm O b F)) := by
+  simp only [oobs, show CoreOpt.prog 7 = some CoreOpt.sp7 from rfl, sp7_eq, argv, bindAll]
+  simp only [List.length, List.zip, List.zipWith, List.foldl, ite_true, σI]
+  generalize ev _ _ _ = r
+  rcases r with f | ⟨o, σ'⟩
+  · cases f <;> rfl
+  · cases o <;> rfl
+
+/-- **The optimized supervisor thread is its machine.** On any messages `O` that are records
+(no probes) with fewer than `2³¹ - 1` crashes, and any budget `b` below the loop bound `F`. -/
+theorem sup_obs (n F : Nat) (nw nj : Int) (live : Bool) (pm : Int) (O : List Core.Rec) (b : Nat) (hF : b < F)
+    (hk : ∀ r ∈ O, r.kind < Supervisor.Wire.PROBE) (hcr : (ncr O : Int) < 2147483647) :
+    ∃ N, Eqv (oobs (n + 2) 7 [.int nw, .int nj, .bool live, .int pm] O b F) (mobs N (supSt nw nj live pm) O b) := by
+  rw [oobs_sup, sp7_eq]
+  suffices h : Sim (ev (calls CoreOpt.prog (n + 2)) (.blk [.decl [204] shellNewE, emitCallE (-1), .loopE CoreOpt.sp7_b3,
+      emitCallE 7] (.lit .unit)) (σI nw nj live pm O b F)) [] (supSt nw nj live pm) O b by
+    obtain ⟨N, x, y, hx, hy, hn⟩ := h
+    refine ⟨N, x, y, hx, ?_, hn⟩
+    cases hm : mobs N (supSt nw nj live pm) O b with
+    | none => simp [hm] at hy
+    | some z =>
+      simp only [hm, Option.map_some, cat, List.nil_append, Option.some.injEq] at hy
+      rw [← hy]
+  have i200 : σI nw nj live pm O b F 200 = .int nw := by simp [σI, GS.upd]
+  have i201 : σI nw nj live pm O b F 201 = .int nj := by simp [σI, GS.upd]
+  rw [ev_blk]
+  by_cases hb' : ¬((1 ≤ nw ∧ nw ≤ 16) ∧ (1 ≤ nj ∧ nj ≤ 64))
+  · have hb := hb'
+    rw [seqS_o (r := .error .abort) (by rw [ev_decl1, shellNew_abort _ _ nw nj i200 i201 hb]; rfl) (by simp)]
+    have hn : Core.shell_new nw nj = none := by
+      cases h : Core.shell_new nw nj with
+      | none => rfl
+      | some sh => exact absurd (sup_new_bounds (shell_new_spec h).1) hb
+    exact ⟨1, _, _, rfl, by simp [mobs, supSt, m_p0_none { (default : supervisorL) with nw := nw, nj := nj, live := live, pm := pm } hn, cat], rfl⟩
+  have hb : (1 ≤ nw ∧ nw ≤ 16) ∧ (1 ≤ nj ∧ nj ≤ 64) := Classical.not_not.mp hb'
+  obtain ⟨W, rfl⟩ : ∃ W : Nat, nw = W := ⟨nw.toNat, by omega⟩
+  obtain ⟨J, rfl⟩ : ∃ J : Nat, nj = J := ⟨nj.toNat, by omega⟩
+  have hW : 1 ≤ W ∧ W ≤ 16 := by omega
+  have hJ : 1 ≤ J ∧ J ≤ 64 := by omega
+  obtain ⟨σs, hs, hsf⟩ := shellNew_ev (calls CoreOpt.prog (n + 2)) _ W J i200 i201 hW hJ
+  rw [seqS_v (show ev (calls CoreOpt.prog (n + 2)) (.decl [204] shellNewE) (σI W J live pm O b F) =
+    .ok (.v .unit, GS.upd σs 204 (encShell (shell0 W J))) by rw [ev_decl1, hs]; rfl)]
+  have SI0 := SI_shell0 hW hJ
+  have k1 : ∀ i, (i < 204 ∨ 213 < i) → GS.upd σs 204 (encShell (shell0 W J)) i = σI W J live pm O b F i := by
+    intro i hi; rw [su_ne _ _ (by omega), hsf i (by omega)]
+  obtain ⟨σ', hf, he⟩ := emit_at n (-1) (GS.upd σs 204 (encShell (shell0 W J))) (shell0 W J) (su_eq _ _ _) SI0.wf
+    (b := b) (by rw [k1 _ (by simp [BUDGET])]; simp [σI, σ0, GS.upd, BUDGET, LOG, ORC])
+    (pre := []) (by rw [k1 _ (by simp [LOG])]; simp [σI, σ0, GS.upd, BUDGET, LOG, ORC])
+  have hm : prog (supSt W J live pm) = some (.put (logged ⟨Threads.INIT, -1, -1⟩ true (shell0 W J).s)
+      (.supervisor .p3 (p0L { (default : supervisorL) with nw := W, nj := J, live := live, pm := pm } (shell0 W J)))) := by
+    simp [supSt, prog, supervisor_at, shell_new_eq hW hJ, m_alpha _ SI0.wf, logged, p0L]
+  have rq : rqPut 1 (encMsg (logged ⟨-1, -1, -1⟩ true (shell0 W J).s)) =
+      rqPut (logged ⟨Threads.INIT, -1, -1⟩ true (shell0 W J).s).q (encMsg (logged ⟨Threads.INIT, -1, -1⟩ true (shell0 W J).s)) := by
+    simp [logged, Msg.q, Threads.INIT]
+  have K : ∀ i, (i < 204 ∨ 285 < i) → i ≠ LOG → i ≠ BUDGET → σ' i = σI W J live pm O b F i := by
+    intro i hi h1 h2; rw [hf i (by omega) h1 h2, k1 i (by omega)]
+  cases b with
+  | zero =>
+    rw [seqS_o he (by simp)]
+    refine sim_put0 hm ?_
+    rw [← rq]; simp [obsR, su_eq, asArr]
+  | succ b =>
+    rw [seqS_v he]
+    refine sim_put hm ?_
+    rw [← rq]
+    generalize hσ2 : GS.upd (GS.upd σ' LOG (.arr ([] ++ [rqPut 1 (encMsg (logged ⟨-1, -1, -1⟩ true (shell0 W J).s))])))
+      BUDGET (.int b) = σ2
+    have K2 : ∀ i, (i < 204 ∨ 285 < i) → i ≠ LOG → i ≠ BUDGET → σ2 i = σI W J live pm O (b + 1) F i := by
+      intro i hi h1 h2; rw [← hσ2, su_ne _ _ h2, su_ne _ _ h1]; exact K i hi h1 h2
+    have f2 : σ2 FUEL = .int F := by rw [K2 _ (by simp [FUEL]) (by simp [FUEL, LOG]) (by simp [FUEL, BUDGET])]; simp [σI, σ0, GS.upd, FUEL, LOG, ORC, BUDGET]
+    have hLo : seqS (calls CoreOpt.prog (n + 2)) [.loopE CoreOpt.sp7_b3, emitCallE 7] σ2
+        (ev (calls CoreOpt.prog (n + 2)) (.lit .unit)) = Lo (calls CoreOpt.prog (n + 2)) F σ2 := by
+      simp only [Lo, Kend, seqS, ev, f2, need, asInt, Int.toNat_natCast]
+    rw [hLo]
+    refine outer n F b F _ O _ σ2 (by omega) (by omega) ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, SI0, hk, ?_⟩
+    · rw [K2 202 (by omega) (by simp [LOG]) (by simp [BUDGET])]; simp [σI, GS.upd, p0L]
+    · rw [K2 203 (by omega) (by simp [LOG]) (by simp [BUDGET])]; simp [σI, GS.upd, p0L]
+    · rw [← hσ2, su_ne _ _ (by simp [BUDGET]), su_ne _ _ (by simp [LOG]), hf 204 (by omega) (by simp [LOG]) (by simp [BUDGET]), su_eq]
+      rfl
+    · rw [K2 _ (by simp [ORC]) (by simp [ORC, LOG]) (by simp [ORC, BUDGET])]; simp [σI, σ0, GS.upd, FUEL, LOG, ORC, BUDGET]
+    · rw [← hσ2, su_eq]
+    · exact f2
+    · rw [← hσ2, su_ne _ _ (by simp [BUDGET, LOG]), su_eq]
+    · simp [p0L, shell0, sup0]; exact hcr
+
 end OptSup

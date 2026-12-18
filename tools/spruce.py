@@ -461,7 +461,8 @@ OPT_THEOREMS = ("OptRefines.next_take_ok", "OptRefines.check_ok'", "OptRefines.d
                 "OptRefines.apply_submit", "OptRefines.apply_take", "OptRefines.apply_complete",
                 "OptRefines.apply_crash", "OptRefines.apply_restart",
                 "OptCalls.receive_ok", "OptCalls.dispatch_ok",
-                "OptThreads.alpha_ev", "OptThreads.emit_call", "OptThreads.monitor_obs")
+                "OptThreads.alpha_ev", "OptThreads.emit_call", "OptThreads.monitor_obs",
+                "OptSup.shellNew_ev", "OptSup.shellNew_abort", "OptSup.outer", "OptSup.sup_obs")
 # Every audited theorem by its full name.
 AUDITED = tuple(f"Supervisor.{t}" for t in THEOREMS) + OPT_THEOREMS
 STANDARD_AXIOMS = {"propext", "Classical.choice", "Quot.sound"}
@@ -703,7 +704,8 @@ CORE_MUTANTS = (
     ("ast2lean-lt-as-le", "tools/ast2lean.py", '"<": "lt"', '"<": "le"'),
 )
 
-PROOF_FILES = ("CoreRefines", "CoreDriver", "Shell", "Crash", "System", "Terminate", "OptRefines", "OptCalls")
+PROOF_FILES = ("CoreRefines", "CoreDriver", "Shell", "Crash", "System", "Terminate", "OptRefines", "OptCalls",
+               "OptThreads", "OptSup")
 
 
 def core_caught(name: str, file: str, old: str, new: str, work: Path) -> bool:
