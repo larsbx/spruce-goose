@@ -87,8 +87,18 @@ theorem crash_held {g : Core.Sup} (hW : WF g) (hI : Inv (abs g)) {w j : Int} {t 
     · simp at hk
   · simp at h
 
+/-- The shell's counters fit their `i32`s: `pending` is the number of restarts owed,
+and no job has more attempts than there were crashes. -/
+def SB (sh : Core.Shell) : Prop :=
+  sh.pending = sh.s.crashes - sh.s.restarts ∧ ∀ a ∈ sh.attempts, 0 ≤ a ∧ a ≤ sh.s.crashes
+
+theorem sb_cnt {sh : Core.Shell} (hW : WF sh.s) (hI : Inv (abs sh.s)) : sh.s.restarts ≤ sh.s.crashes := by
+  have h : sh.s.crashes.toNat = sh.s.restarts.toNat + downCount (abs sh.s) := hI.2.1
+  have := hW.2.1; have := hW.2.2.1; omega
+
 theorem receive_spec (sh : Core.Shell) (hW : WF sh.s) (hI : Inv (abs sh.s))
-    (hA : sh.attempts.length = sh.s.job.length) (r : Core.Rec) (hk : r.kind < Wire.PROBE) :
+    (hA : sh.attempts.length = sh.s.job.length) (hS : SB sh) (r : Core.Rec) (hk : r.kind < Wire.PROBE)
+    (hB : r.kind = Core.CRASH → sh.s.crashes < 2147483647) :
     ∃ b g' att, (Core.step r).run sh.s = some (b, g') ∧
       Wire.step (abs sh.s) r.kind r.w r.job = (abs g', b) ∧ WF g' ∧ Inv (abs g') ∧
       att.length = sh.attempts.length ∧
@@ -96,7 +106,10 @@ theorem receive_spec (sh : Core.Shell) (hW : WF sh.s) (hI : Inv (abs sh.s))
         { s := g', attempts := att,
           pending := sh.pending + (if b && decide (r.kind = Core.CRASH) then 1 else 0)
             - (if b && decide (r.kind = Core.RESTART) then 1 else 0) }) := by
-  obtain ⟨b, g', h1, h2, hW', hI'⟩ := step_spec sh.s hW hI r hk
+  obtain ⟨b, g', h1, h2, hW', hI'⟩ := (step_spec sh.s hW hI r hk).resolve_right
+    (fun h0 => by have := hB h0.1; have := h0.2.2; omega)
+  have hrc := sb_cnt hW hI; have hr0 := hW.2.2.1; have hcm := hW.2.2.2.1
+  have ckR : ckI 32 (sh.pending - 1) = some (sh.pending - 1) := ckI_32 (by rw [hS.1]; omega)
   refine ⟨b, g', ?_⟩
   simp only [StateT.run] at h1
   by_cases hc : r.kind = Core.CRASH
@@ -113,19 +126,28 @@ theorem receive_spec (sh : Core.Shell) (hW : WF sh.s) (hI : Inv (abs sh.s))
       refine ⟨sh.attempts.set (heldI sh.s.slot[r.w.toNat]).toNat
         (sh.attempts[(heldI sh.s.slot[r.w.toNat]).toNat] + 1), h1, h2, hW', hI', by simp, ?_⟩
       have hal' : heldI sh.s.slot[r.w.toNat] < sh.attempts.length := by omega
-      st [Core.receive, hc, h1, hw0, hwl, hl, hj0, hal, hal', Core.RESTART, Core.CRASH]
+      have hB' := hB hc
+      have ha := hS.2 _ (List.getElem_mem hal)
+      have ck1 : ckI 32 (sh.attempts[(heldI sh.s.slot[r.w.toNat]).toNat] + 1) =
+          some (sh.attempts[(heldI sh.s.slot[r.w.toNat]).toNat] + 1) := ckI_32 (by omega)
+      have ck2 : ckI 32 (sh.pending + 1) = some (sh.pending + 1) := ckI_32 (by rw [hS.1]; omega)
+      st [Core.receive, hc, h1, hw0, hwl, hl, hj0, hal, hal', Core.RESTART, Core.CRASH, ck1, ck2]
   · refine ⟨sh.attempts, h1, h2, hW', hI', rfl, ?_⟩
     st [Core.receive, hc, h1]
-    cases b <;> by_cases hr : r.kind = Core.RESTART <;> st [hr]
+    cases b <;> by_cases hr : r.kind = Core.RESTART <;> st [hr, ckR]
 
 /-- `receive` changes the attempts only on an accepted CRASH: the lost job's, by one. -/
 theorem receive_att (sh : Core.Shell) (hW : WF sh.s) (hI : Inv (abs sh.s))
-    (hA : sh.attempts.length = sh.s.job.length) (r : Core.Rec) (hk : r.kind < Wire.PROBE) {b : Bool} {x : Int}
+    (hA : sh.attempts.length = sh.s.job.length) (hS : SB sh) (r : Core.Rec) (hk : r.kind < Wire.PROBE)
+    (hB : r.kind = Core.CRASH → sh.s.crashes < 2147483647) {b : Bool} {x : Int}
     {sh' : Core.Shell} (h : (Core.receive r).run sh = some ((b, x), sh')) :
     (b = true ∧ r.kind = Core.CRASH ∧ ∃ j0 : Nat, 0 ≤ r.w ∧ (abs sh.s).slot r.w.toNat = .busy j0 ∧
       j0 < sh.attempts.length ∧ sh'.attempts = sh.attempts.set j0 (sh.attempts.getD j0 0 + 1)) ∨
     ((b = false ∨ r.kind ≠ Core.CRASH) ∧ sh'.attempts = sh.attempts) := by
-  obtain ⟨b1, g', h1, h2, hW', hI'⟩ := step_spec sh.s hW hI r hk
+  obtain ⟨b1, g', h1, h2, hW', hI'⟩ := (step_spec sh.s hW hI r hk).resolve_right
+    (fun h0 => by have := hB h0.1; have := h0.2.2; omega)
+  have hrc := sb_cnt hW hI; have hr0 := hW.2.2.1; have hcm := hW.2.2.2.1
+  have ckR : ckI 32 (sh.pending - 1) = some (sh.pending - 1) := ckI_32 (by rw [hS.1]; omega)
   simp only [StateT.run] at h1
   by_cases hc : r.kind = Core.CRASH
   · cases b1
@@ -141,9 +163,14 @@ theorem receive_att (sh : Core.Shell) (hW : WF sh.s) (hI : Inv (abs sh.s))
       have hwl : r.w < sh.s.slot.length := by omega
       have hal : (heldI sh.s.slot[r.w.toNat]).toNat < sh.attempts.length := by omega
       have hal' : heldI sh.s.slot[r.w.toNat] < sh.attempts.length := by omega
+      have hB' := hB hc
+      have ha := hS.2 _ (List.getElem_mem hal)
+      have ck1 : ckI 32 (sh.attempts[(heldI sh.s.slot[r.w.toNat]).toNat] + 1) =
+          some (sh.attempts[(heldI sh.s.slot[r.w.toNat]).toNat] + 1) := ckI_32 (by omega)
+      have ck2 : ckI 32 (sh.pending + 1) = some (sh.pending + 1) := ckI_32 (by rw [hS.1]; omega)
       have e : (Core.receive r).run sh = some ((true, r.w), ⟨g', sh.attempts.set (heldI sh.s.slot[r.w.toNat]).toNat
             (sh.attempts[(heldI sh.s.slot[r.w.toNat]).toNat] + 1), sh.pending + 1⟩) := by
-        st [Core.receive, hc, h1, hw0, hwl, hl, hj0, hal, hal', Core.RESTART, Core.CRASH]
+        st [Core.receive, hc, h1, hw0, hwl, hl, hj0, hal, hal', Core.RESTART, Core.CRASH, ck1, ck2]
       rw [e] at h; obtain ⟨⟨rfl, -⟩, rfl⟩ := Prod.mk.inj (Option.some.inj h)
       refine Or.inl ⟨rfl, hc, (heldI sh.s.slot[r.w.toNat]).toNat, hw0, ?_, hal, ?_⟩
       · have hs : (abs sh.s).slot r.w.toNat = absSlot sh.s.slot[r.w.toNat] := by
@@ -154,11 +181,10 @@ theorem receive_att (sh : Core.Shell) (hW : WF sh.s) (hI : Inv (abs sh.s))
         | Idle => simp [hx, heldI] at hj0
         | Down => simp [hx, heldI] at hj0
       · simp [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hal]
-  · obtain ⟨b', g'', att, h1', -, -, -, -, hr⟩ := receive_spec sh hW hI hA r hk
-    have e : (Core.receive r).run sh =
+  · have e : (Core.receive r).run sh =
         some ((b1, -1), ⟨g', sh.attempts, sh.pending - (if b1 && decide (r.kind = Core.RESTART) then 1 else 0)⟩) := by
       st [Core.receive, hc, h1]
-      cases b1 <;> by_cases hr : r.kind = Core.RESTART <;> st [hr]
+      cases b1 <;> by_cases hr : r.kind = Core.RESTART <;> st [hr, ckR]
     rw [e] at h; obtain ⟨⟨-, -⟩, rfl⟩ := Prod.mk.inj (Option.some.inj h)
     exact Or.inr ⟨Or.inr hc, rfl⟩
 
@@ -172,14 +198,15 @@ theorem dispatch_spec (sh : Core.Shell) (hW : WF sh.s) (hI : Inv (abs sh.s))
     ∃ w j g', 0 ≤ w ∧ 0 ≤ j ∧ (Core.step ⟨Core.TAKE, w, j⟩).run sh.s = some (true, g') ∧
       Wire.step (abs sh.s) Core.TAKE w j = (abs g', true) ∧ WF g' ∧ Inv (abs g') ∧
       ∃ a, sh.attempts[j.toNat]? = some a ∧ Core.dispatch.run sh = some ((w, j, a), { sh with s := g' }) := by
-  have hn := next_take_spec sh.s
+  have hn := next_take_spec sh.s hW
   simp only [StateT.run] at hn
   cases ht : nextTake sh.s with
   | mk w j =>
     by_cases hw : 0 ≤ w
     · right
       obtain ⟨hj, hen⟩ := next_take_enabled sh.s ht hw
-      obtain ⟨b, g', h1, h2, hW', hI'⟩ := step_spec sh.s hW hI ⟨Core.TAKE, w, j⟩ (by simp [Core.TAKE, Wire.PROBE])
+      obtain ⟨b, g', h1, h2, hW', hI'⟩ := (step_spec sh.s hW hI ⟨Core.TAKE, w, j⟩
+        (by simp [Core.TAKE, Wire.PROBE])).resolve_right (fun h0 => by simp [Core.TAKE, Core.CRASH] at h0)
       obtain ⟨t, hta⟩ := Option.isSome_iff_exists.mp hen
       have h2' := h2
       simp only [Wire.step, Core.TAKE, Wire.PROBE, show ¬ (1 : Int) ≥ 8 by omega, ite_false,
@@ -223,12 +250,16 @@ theorem shell_new_spec {nw nj : Int} {sh : Core.Shell} (h : Core.shell_new nw nj
   | none => simp [hs] at h
   | some g =>
     have hg := sup_new_some hs
+    have hb := sup_new_bounds hs
     have hrep : ∀ n (y : Core.Shell), Nat.repeat (fun y : Core.Shell => { y with attempts := y.attempts ++ [(0 : Int)] }) n y =
         { y with attempts := y.attempts ++ List.replicate n 0 } := by
       intro n y; induction n with
       | zero => simp [Nat.repeat]
       | succ n ih => simp [Nat.repeat, ih, List.replicate_succ']
-    simp [hs, forIn_range_yield, hrep] at h
+    have hl := forIn_pushc (List.range nj.toNat) ({ s := g, attempts := [], pending := 0 } : Core.Shell) Core.MAXJ
+      (·.attempts) (fun y t => { y with attempts := t }) (0 : Int) (fun _ _ => rfl) (by simp [Core.MAXJ]; omega)
+    simp only [List.length_range, hrep, List.nil_append] at hl
+    simp [hs, hl] at h
     subst h
     have hj : (sup0 nw.toNat nj.toNat).job.length = nj.toNat := by simp [sup0]
     simp [hg, hj, List.mem_replicate]
@@ -313,9 +344,10 @@ inductive Step : Cfg → Cfg → Prop where
   /-- monitor: the worker ended normally, `qput(Rec { kind: COMPLETE, w: w, job: job })` -/
   | complete {c : Cfg} {l₁ l₂ : List (Int × Int)} {w j : Int} : c.mons = l₁ ++ (w, j) :: l₂ →
       Step c { c with mons := l₁ ++ l₂, inbox := c.inbox ++ [⟨Core.COMPLETE, w, j⟩] }
-  /-- monitor: the worker aborted, `qput(Rec { kind: CRASH, w: w, job: -1 })` -/
+  /-- monitor: the worker aborted, `qput(Rec { kind: CRASH, w: w, job: -1 })`; the
+  environment's crashes fit an `i32` (the live system bounds them by the job count) -/
   | crash {c : Cfg} {l₁ l₂ : List (Int × Int)} {w j : Int} : c.mons = l₁ ++ (w, j) :: l₂ →
-      Step c { c with mons := l₁ ++ l₂, inbox := c.inbox ++ [⟨Core.CRASH, w, -1⟩], crashes := c.crashes + 1 }
+      c.crashes < 2147483647 → Step c { c with mons := l₁ ++ l₂, inbox := c.inbox ++ [⟨Core.CRASH, w, -1⟩], crashes := c.crashes + 1 }
 
 /-- The configurations of `system <nw> <nj> ..`. -/
 inductive Reach (nw nj : Int) : Cfg → Prop where
@@ -485,6 +517,14 @@ theorem toEv_cases {k w j : Int} {ev : Ev} (h : Wire.toEv k w j = some ev) :
 
 -- ---- the invariant -------------------------------------------------------------------
 
+/-- The CRASH records in a queue. -/
+def ncr (l : List Core.Rec) : Nat := l.countP (fun r => decide (r.kind = Core.CRASH))
+
+theorem ncr_append (a b : List Core.Rec) : ncr (a ++ b) = ncr a + ncr b := List.countP_append ..
+
+theorem ncr_restart (x : Int) : ncr (restartMsg x) = 0 := by
+  unfold restartMsg; split <;> simp [ncr, Core.RESTART, Core.CRASH]
+
 /-- What holds of every configuration the live system reaches. -/
 structure Good (nw nj : Int) (c : Cfg) : Prop where
   reach : GReach nw nj c.sh.s
@@ -502,6 +542,21 @@ structure Good (nw nj : Int) (c : Cfg) : Prop where
   fin : c.pc = .done → allDone (abs c.sh.s) ∧ c.sh.pending = 0
   replay : Replays (init nw.toNat nj.toNat) c.log (abs c.sh.s)
   wpos : 0 < c.sh.s.slot.length
+  /-- no job has more attempts than there were crashes -/
+  attb : ∀ a ∈ c.sh.attempts, 0 ≤ a ∧ a ≤ c.sh.s.crashes
+  /-- every crash counted, or in flight, happened; and they fit an `i32` -/
+  ccnt : c.sh.s.crashes + (ncr c.inbox : Int) ≤ (c.crashes : Int)
+  cmax : c.crashes ≤ 2147483647
+
+theorem Good.sb {nw nj : Int} {c : Cfg} (hG : Good nw nj c) : SB c.sh := ⟨hG.pend, hG.attb⟩
+
+/-- A CRASH at the head of the queue leaves room to count it. -/
+theorem Good.room {nw nj : Int} {c : Cfg} (hG : Good nw nj c) {r : Core.Rec} {rest : List Core.Rec}
+    (hin : c.inbox = r :: rest) : r.kind = Core.CRASH → c.sh.s.crashes < 2147483647 := by
+  intro hk
+  have h1 := hG.ccnt; have h2 := hG.cmax
+  rw [hin] at h1; simp [ncr, List.countP_cons, hk] at h1
+  omega
 
 theorem sup_new_pos {nw nj : Int} {g : Core.Sup} (h : Core.sup_new nw nj = some g) : 1 ≤ nw := by
   by_cases hn : 1 ≤ nw
@@ -540,11 +595,16 @@ theorem count_submits (n : Nat) (k : Key) :
 
 theorem good_init {nw nj : Int} {sh : Core.Shell} (h : Core.shell_new nw nj = some sh) :
     Good nw nj (cfg0 nj sh) := by
-  obtain ⟨hs, ha, hp, -⟩ := shell_new_spec h
+  obtain ⟨hs, ha, hp, h0⟩ := shell_new_spec h
   have hg := sup_new_some hs
   have hpos := sup_new_pos hs
   have habs : abs sh.s = init nw.toNat nj.toNat := by rw [hg, abs_sup0]
-  refine ⟨.init hs, ha, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+  refine ⟨.init hs, ha, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, by simp [cfg0]⟩
+  rotate_left 9
+  · intro a ha'; rw [h0 a ha']; simp [cfg0, hg, sup0]
+  · show sh.s.crashes + (ncr (submits nj.toNat) : Int) ≤ 0
+    have : ncr (submits nj.toNat) = 0 := by simp [ncr, submits, List.countP_eq_zero, Core.SUBMIT, Core.CRASH]
+    rw [this, hg]; simp [sup0]
   · show sh.pending = sh.s.crashes - sh.s.restarts
     rw [hp, hg]; simp [sup0]
   · intro k
@@ -629,7 +689,9 @@ theorem good_recv {nw nj : Int} {c : Cfg} {sh sh' : Core.Shell} {r : Core.Rec} {
     b = true ∧ Good nw nj { c with sh := sh', pc := .disp, inbox := rest ++ restartMsg x, log := c.log ++ [r] } := by
   have hsh := finished_same hf; subst hsh
   obtain ⟨hW, hI, hR⟩ := greach hG.reach
-  obtain ⟨b', g', att, h1, h2, hW', hI', hatt, hrecv⟩ := receive_spec c.sh hW hI hG.att r hkp
+  have hroom := hG.room hin
+  have hra := receive_att c.sh hW hI hG.att hG.sb r hkp hroom hr
+  obtain ⟨b', g', att, h1, h2, hW', hI', hatt, hrecv⟩ := receive_spec c.sh hW hI hG.att hG.sb r hkp hroom
   -- the head's token is there exactly once
   have hc := count_keys_cons hin
   have hk1 := hc (keyOf r)
@@ -642,8 +704,8 @@ theorem good_recv {nw nj : Int} {c : Cfg} {sh sh' : Core.Shell} {r : Core.Rec} {
   have hsr : 0 ≤ (abs c.sh.s).crashes ∧ True := ⟨Nat.zero_le _, trivial⟩
   have hev : b' = true ∧ (∀ k, want (abs g') k + (if keyOf r = k then 1 else 0) =
         want (abs c.sh.s) k + ((restartMsg (if r.kind = Core.CRASH then r.w else -1)).map keyOf).count k) ∧
-      g'.crashes - g'.restarts = c.sh.s.crashes - c.sh.s.restarts + (if r.kind = Core.CRASH then 1 else 0)
-        - (if r.kind = Core.RESTART then 1 else 0) ∧
+      (g'.crashes = c.sh.s.crashes + (if r.kind = Core.CRASH then 1 else 0) ∧
+        g'.restarts = c.sh.s.restarts + (if r.kind = Core.RESTART then 1 else 0)) ∧
       (∃ ev, apply ev (abs c.sh.s) = some (abs g') ∧ ∀ y, evW ev = some y →
         isBusy ((abs c.sh.s).slot y) = false ∨ keyOf r = .wk (y : Int)) := by
     obtain ⟨hks, hkc, hkr, hkt, hkk, hkj⟩ := keyOf_kind (r := r)
@@ -791,10 +853,30 @@ theorem good_recv {nw nj : Int} {c : Cfg} {sh sh' : Core.Shell} {r : Core.Rec} {
         have hz := List.count_eq_zero.mp hnone
         simp only [List.mem_append, List.mem_map, not_or, not_exists, not_and] at hz
         refine Or.inr ⟨⟨by rw [← h, hG.tok]; omega, fun r' hr' he => hz.1 r' hr' he⟩, fun m hm he => hz.2 m hm (by rw [he])⟩)
+  have hc0 := hW.2.1
   refine ⟨rfl, .step r hG.reach h1, by simp only; omega, ?_, ?_, ?_, hfr.2, by simp, by simp, by simp,
-    .snoc hG.replay h2, by simp only; omega⟩
+    .snoc hG.replay h2, by simp only; omega, ?_, ?_, hG.cmax⟩
+  rotate_left 3
+  · intro a ha
+    dsimp only at ha ⊢
+    have hcr : c.sh.s.crashes ≤ g'.crashes := by rw [hpd.1]; split <;> omega
+    rcases hra with ⟨-, hk3, j0, -, -, hjl, he⟩ | ⟨-, he⟩
+    · simp only at he; rw [he] at ha
+      rcases List.mem_or_eq_of_mem_set ha with ha | rfl
+      · have := hG.attb a ha; omega
+      · rw [hpd.1, if_pos hk3]
+        have := hG.attb _ (List.getElem_mem hjl)
+        simp only [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hjl, Option.getD_some]; omega
+    · simp only at he; rw [he] at ha; have := hG.attb a ha; omega
+  · show g'.crashes + (ncr (rest ++ restartMsg _) : Int) ≤ (c.crashes : Int)
+    have h0 := hG.ccnt
+    rw [hin] at h0
+    rw [ncr_append, ncr_restart, hpd.1]
+    simp only [ncr, List.countP_cons] at h0 ⊢
+    by_cases k3 : r.kind = Core.CRASH <;> simp only [k3, decide_true, decide_false, ite_true, ite_false] at h0 ⊢ <;>
+      omega
   · show _ = g'.crashes - g'.restarts
-    rw [hpd, hG.pend]
+    rw [hpd.1, hpd.2, hG.pend]
     by_cases k3 : r.kind = Core.CRASH <;> by_cases k4 : r.kind = Core.RESTART <;>
       simp [k3, k4] <;> omega
   · intro k
@@ -841,7 +923,7 @@ theorem good_step {nw nj : Int} {c c' : Cfg} (hG : Good nw nj c) (hs : Step c c'
   | refuse hp hf hin hk hpr hr => have := (good_recv hG hin hf hpr hr).1; simp at this
   | recvFault hp hf hin hk hpr hr =>
     have hsh := finished_same hf; subst hsh
-    obtain ⟨_, _, _, _, _, _, _, _, h⟩ := receive_spec c.sh hW hI hG.att _ hpr
+    obtain ⟨_, _, _, _, _, _, _, _, h⟩ := receive_spec c.sh hW hI hG.att hG.sb _ hpr (hG.room hin)
     rw [h] at hr; simp at hr
   | idle hp hd hw =>
     rcases dispatch_spec c.sh hW hI hG.att with ⟨h, hneg⟩ | ⟨w, j, g', hw0, -, -, -, -, -, a, -, h⟩
@@ -874,8 +956,14 @@ theorem good_step {nw nj : Int} {c c' : Cfg} (hG : Good nw nj c) (hs : Step c c'
     have hA := hG.att; have hwp := hG.wpos
     have hJ : g'.job.length = c.sh.s.job.length := hf.2.1
     have hWl : g'.slot.length = c.sh.s.slot.length := hf.1
+    have hcc : g'.crashes = c.sh.s.crashes := by
+      have hc := hf.2.2.2.2.1; simp only at hc
+      have e1 : (abs g').crashes = g'.crashes.toNat := rfl
+      have e2 : (abs c.sh.s).crashes = c.sh.s.crashes.toNat := rfl
+      have := hW.2.1; have := hW'.2.1; omega
     refine ⟨.step _ hG.reach h1, by simp only; omega, ?_, ?_, hfr.1, ?_, by simp [hp], by simp [hp], by simp [hp],
-      .snoc hG.replay h2, by simp only; omega⟩
+      .snoc hG.replay h2, by simp only; omega, fun a ha => by rw [hcc]; exact hG.attb a ha,
+      by simp only [hcc]; exact hG.ccnt, hG.cmax⟩
     · show c.sh.pending = g'.crashes - g'.restarts
       have hc := hf.2.2.2.2; simp only at hc
       have e1 : (abs g').crashes = g'.crashes.toNat := rfl
@@ -905,7 +993,10 @@ theorem good_step {nw nj : Int} {c c' : Cfg} (hG : Good nw nj c) (hs : Step c c'
   | complete hm =>
     rename_i l₁ l₂ w j
     obtain ⟨hw0, hj0, hb⟩ := hG.mm (w, j) (by simp [hm])
-    refine { hG with tok := ?_, cm := ?_, mm := ?_ }
+    refine { hG with tok := ?_, cm := ?_, mm := ?_, ccnt := ?_ }
+    rotate_left 3
+    · show _ + (ncr (c.inbox ++ _) : Int) ≤ _
+      have := hG.ccnt; simp [ncr_append, ncr, Core.COMPLETE, Core.CRASH] at this ⊢; omega
     · intro k
       have := hG.tok k
       simp only [keys, hm] at this
@@ -921,9 +1012,12 @@ theorem good_step {nw nj : Int} {c c' : Cfg} (hG : Good nw nj c) (hs : Step c c'
       · exact ⟨hw0, hj0, hb⟩
     · intro m hm'
       exact hG.mm m (by rw [hm]; simp only [List.mem_append, List.mem_cons] at hm' ⊢; rcases hm' with h | h <;> simp [h])
-  | crash hm =>
+  | crash hm hlt =>
     rename_i l₁ l₂ w j
-    refine { hG with tok := ?_, cm := ?_, mm := ?_ }
+    refine { hG with tok := ?_, cm := ?_, mm := ?_, ccnt := ?_, cmax := by simp only; omega }
+    rotate_left 3
+    · show _ + (ncr (c.inbox ++ _) : Int) ≤ ((c.crashes + 1 : Nat) : Int)
+      have := hG.ccnt; simp [ncr_append, ncr, Core.CRASH] at this ⊢; omega
     · intro k
       have := hG.tok k
       simp only [keys, hm] at this
@@ -1048,7 +1142,7 @@ theorem shell_progress {nw nj : Int} {c : Cfg} (h : Reach nw nj c) (hd : c.pc �
             have hk := head_kind hG hin
             have hk' : r.kind < Wire.PROBE := by simp [Core.STOP, Wire.PROBE] at *; omega
             have hk'' : r.kind ≠ Core.STOP := by omega
-            obtain ⟨b', _, _, _, _, _, _, _, hrec⟩ := receive_spec c.sh hW hI hG.att r hk'
+            obtain ⟨b', _, _, _, _, _, _, _, hrec⟩ := receive_spec c.sh hW hI hG.att hG.sb r hk' (hG.room hin)
             cases b' with
             | true => exact ⟨_, .recv hp hf hin hk'' hk' hrec⟩
             | false => exact ⟨_, .refuse hp hf hin hk'' hk' hrec⟩
@@ -1220,11 +1314,11 @@ theorem measure_step {nw nj : Int} {c c' : Cfg} (hG : Good nw nj c) (hs : Step c
     simp only [μ, hm, List.length_append, List.length_cons, List.map_append, List.sum_append,
       List.map_cons, List.map_nil, List.sum_cons, List.sum_nil]
     simp [wt, Core.COMPLETE, Core.SUBMIT]; omega
-  | crash hm => left; rfl
+  | crash hm _ => left; rfl
   | recv hp hf hin hk hpr hr =>
     right; refine ⟨rfl, ?_⟩
     have hsh := finished_same hf; subst hsh
-    obtain ⟨b', g', att, h1, h2, hW', hI', -, hrecv⟩ := receive_spec c.sh hW hI hG.att _ hpr
+    obtain ⟨b', g', att, h1, h2, hW', hI', -, hrecv⟩ := receive_spec c.sh hW hI hG.att hG.sb _ hpr (hG.room hin)
     rw [hrecv] at hr
     obtain ⟨hbx, rfl⟩ := Prod.mk.inj (Option.some.inj hr)
     obtain ⟨rfl, rfl⟩ := Prod.mk.inj hbx

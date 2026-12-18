@@ -464,7 +464,7 @@ QUINT_LEAN = ROOT / "proof" / "Supervisor" / "Quint.lean"
 GOOSE2LEAN = ROOT / "tools" / "goose2lean.py"
 CORE_LEAN = ROOT / "proof" / "Supervisor" / "Core.lean"
 # The core's declarations the proof is about, in source order.
-CORE_DECLS = ("MAXW", "MAXJ", "SUBMIT", "TAKE", "COMPLETE", "CRASH", "RESTART", "STOP", "Rec", "Slot", "JobSt",
+CORE_DECLS = ("MAXW", "MAXJ", "K_MAX", "SUBMIT", "TAKE", "COMPLETE", "CRASH", "RESTART", "STOP", "Rec", "Slot", "JobSt",
               "Sup", "Ev", "held", "is_idle", "is_down", "has_w", "has_j", "next_take", "all_done",
               "apply", "decode", "step", "check", "slot_code", "job_code", "alpha", "sup_new",
               "Shell", "shell_new", "finished", "receive", "dispatch")
@@ -472,8 +472,8 @@ CORE_DECLS = ("MAXW", "MAXJ", "SUBMIT", "TAKE", "COMPLETE", "CRASH", "RESTART", 
 
 THREADS_LEAN = ROOT / "proof" / "Supervisor" / "Threads.lean"
 # The shell's threads: machines, functions inlined into them, and its own pure declarations.
-THREAD_ARGS = ("--threads", "start,supervisor,monitor", "emit", "K_MAX,INIT,END,PROBE,Logged,poisoned,worker")
-THREAD_DECLS = ("K_MAX", "INIT", "END", "PROBE", "Logged", "poisoned", "worker", "monitor", "emit",
+THREAD_ARGS = ("--threads", "start,supervisor,monitor", "emit", "INIT,END,PROBE,Logged,poisoned,worker")
+THREAD_DECLS = ("INIT", "END", "PROBE", "Logged", "poisoned", "worker", "monitor", "emit",
                 "supervisor", "start")
 
 

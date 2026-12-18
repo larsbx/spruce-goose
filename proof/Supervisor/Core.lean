@@ -11,6 +11,8 @@ def MAXW : Int := (16 : Int)
 
 def MAXJ : Int := (64 : Int)
 
+def K_MAX : Int := (((2 : Int) + MAXW) + MAXJ)
+
 def SUBMIT : Int := (0 : Int)
 
 def TAKE : Int := (1 : Int)
@@ -139,17 +141,19 @@ def next_take : StateT Sup Option (Int × Int) := do
     let t2 ← is_idle t1
     if t2 then
       do
-        w := i
+        let t3 ← ckI 32 i
+        w := t3
         break
   if (decide (w ≥ (0 : Int))) then
     do
       let s ← get
       for j in ((List.range (s.job.length : Int).toNat).map Int.ofNat) do
         let s ← get
-        let t3 ← idx s.job j
-        if (decide (t3 = JobSt.Ready)) then
+        let t4 ← idx s.job j
+        if (decide (t4 = JobSt.Ready)) then
           do
-            return (w, j)
+            let t5 ← ckI 32 j
+            return (w, t5)
       return ((-(1 : Int)), (-(1 : Int)))
   else
     do
@@ -252,7 +256,9 @@ def apply_Crash (e : Ev_Crash) : StateT Sup Option Bool := do
           let t5 ← setAt s.job j JobSt.Ready
           set ({ s with job := t5 } : Sup)
           let s ← get
-          set ({ s with crashes := (s.crashes + (1 : Int)) } : Sup)
+          let t6 ← ckI 32 (s.crashes + (1 : Int))
+          let s ← get
+          set ({ s with crashes := t6 } : Sup)
           pure true
       else
         do
@@ -275,7 +281,9 @@ def apply_Restart (e : Ev_Restart) : StateT Sup Option Bool := do
       let t5 ← setAt s.slot e.w Slot.Idle
       set ({ s with slot := t5 } : Sup)
       let s ← get
-      set ({ s with restarts := (s.restarts + (1 : Int)) } : Sup)
+      let t6 ← ckI 32 (s.restarts + (1 : Int))
+      let s ← get
+      set ({ s with restarts := t6 } : Sup)
       pure true
   else
     do
@@ -315,39 +323,42 @@ def check : StateT Sup Option Unit := do
     let t1 ← is_down x
     if t1 then
       do
-        down := (down + (1 : Int))
-    let t2 ← held x
-    let j := t2
+        let t2 ← ckI 64 (down + (1 : Int))
+        down := t2
+    let t3 ← held x
+    let j := t3
     if (decide (j ≥ (0 : Int))) then
       do
-        let t3 ← has_j j
-        let t5 ← if t3 then do
+        let t4 ← has_j j
+        let t6 ← if t4 then do
             let s ← get
-            let t4 ← idx s.job j
-            pure (decide (t4 = JobSt.Running))
+            let t5 ← idx s.job j
+            pure (decide (t5 = JobSt.Running))
           else pure false
-        unless t5 do failure
+        unless t6 do failure
   let s ← get
   for j in ((List.range (s.job.length : Int).toNat).map Int.ofNat) do
     let mut holders := (0 : Int)
     let s ← get
     for x in s.slot do
-      let t6 ← held x
-      if (decide (t6 = j)) then
+      let t7 ← held x
+      if (decide (t7 = j)) then
         do
-          holders := (holders + (1 : Int))
-    let t7 ← do
+          let t8 ← ckI 64 (holders + (1 : Int))
+          holders := t8
+    let t9 ← do
       let s ← get
-      let t8 ← idx s.job j
-      if (decide (t8 = JobSt.Running)) then
+      let t10 ← idx s.job j
+      if (decide (t10 = JobSt.Running)) then
         do
           pure (1 : Int)
       else
         do
           pure (0 : Int)
-    unless (decide (holders = t7)) do failure
+    unless (decide (holders = t9)) do failure
   let s ← get
-  unless (decide ((s.crashes - s.restarts) = down)) do failure
+  let t11 ← ckI 32 (s.crashes - s.restarts)
+  unless (decide (t11 = down)) do failure
   pure ()
 
 def step (r : Rec) : StateT Sup Option Bool := do
@@ -395,35 +406,44 @@ def alpha (s : Sup) : StateT (List Int) Option Unit := do
   let out ← get
   set ([] : List Int)
   let out ← get
-  set ((out ++ [s.crashes]) : List Int)
+  let t1 ← pushc K_MAX out s.crashes
   let out ← get
-  set ((out ++ [s.restarts]) : List Int)
+  set (t1 : List Int)
+  let out ← get
+  let t2 ← pushc K_MAX out s.restarts
+  let out ← get
+  set (t2 : List Int)
   for x in s.slot do
     let out ← get
-    let t1 ← slot_code x
+    let t3 ← slot_code x
+    let t4 ← pushc K_MAX out t3
     let out ← get
-    set ((out ++ [t1]) : List Int)
+    set (t4 : List Int)
   for x in s.job do
     let out ← get
-    let t2 ← job_code x
+    let t5 ← job_code x
+    let t6 ← pushc K_MAX out t5
     let out ← get
-    set ((out ++ [t2]) : List Int)
+    set (t6 : List Int)
   pure ()
 
 def sup_new (nw : Int) (nj : Int) : Option Sup := do
   unless ((((decide (nw ≥ (1 : Int))) && (decide (nw ≤ MAXW))) && (decide (nj ≥ (1 : Int)))) && (decide (nj ≤ MAXJ))) do failure
   let mut s := ({ slot := [], job := [], crashes := (0 : Int), restarts := (0 : Int) } : Sup)
   for i in ((List.range nw.toNat).map Int.ofNat) do
-    s := { s with slot := (s.slot ++ [Slot.Idle]) }
+    let t1 ← pushc MAXW s.slot Slot.Idle
+    s := { s with slot := t1 }
   for i in ((List.range nj.toNat).map Int.ofNat) do
-    s := { s with job := (s.job ++ [JobSt.Unsubmitted]) }
+    let t2 ← pushc MAXJ s.job JobSt.Unsubmitted
+    s := { s with job := t2 }
   return s
 
 def shell_new (nw : Int) (nj : Int) : Option Shell := do
   let t1 ← sup_new nw nj
   let mut sh := ({ s := t1, attempts := [], pending := (0 : Int) } : Shell)
   for j in ((List.range nj.toNat).map Int.ofNat) do
-    sh := { sh with attempts := (sh.attempts ++ [(0 : Int)]) }
+    let t2 ← pushc MAXJ sh.attempts (0 : Int)
+    sh := { sh with attempts := t2 }
   pure sh
 
 def finished : StateT Shell Option Bool := do
@@ -462,16 +482,21 @@ def receive (r : Rec) : StateT Shell Option (Bool × Int) := do
         do
           let sh ← get
           let t8 ← idx sh.attempts lost
+          let t9 ← ckI 32 (t8 + (1 : Int))
           let sh ← get
-          let t9 ← setAt sh.attempts lost (t8 + (1 : Int))
-          set ({ sh with attempts := t9 } : Shell)
+          let t10 ← setAt sh.attempts lost t9
+          set ({ sh with attempts := t10 } : Shell)
           let sh ← get
-          set ({ sh with pending := (sh.pending + (1 : Int)) } : Shell)
+          let t11 ← ckI 32 (sh.pending + (1 : Int))
+          let sh ← get
+          set ({ sh with pending := t11 } : Shell)
           return (true, r.w)
       if (decide (r.kind = RESTART)) then
         do
           let sh ← get
-          set ({ sh with pending := (sh.pending - (1 : Int)) } : Shell)
+          let t12 ← ckI 32 (sh.pending - (1 : Int))
+          let sh ← get
+          set ({ sh with pending := t12 } : Shell)
       return (true, (-(1 : Int)))
   else
     do

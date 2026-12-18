@@ -7,8 +7,6 @@ set_option linter.unusedVariables false
 namespace Threads
 open GooseRt Core
 
-def K_MAX : Int := (((2 : Int) + MAXW) + MAXJ)
-
 def INIT : Int := (-(1 : Int))
 
 def END : Int := (7 : Int)
@@ -22,11 +20,12 @@ structure Logged where
   deriving DecidableEq, Repr, Inhabited
 
 def poisoned (pm : Int) (job : Int) (attempt : Int) : Option Bool := do
-  let t2 ← if (decide (pm > (0 : Int))) then do
+  let t3 ← if (decide (pm > (0 : Int))) then do
       let t1 ← emod job pm
-      pure (decide (t1 = (pm - (1 : Int))))
+      let t2 ← ckI 64 (pm - (1 : Int))
+      pure (decide (t1 = t2))
     else pure false
-  pure (t2 && (decide (attempt = (0 : Int))))
+  pure (t3 && (decide (attempt = (0 : Int))))
 
 def worker (job : Int) (attempt : Int) (pm : Int) : Option Unit := do
   let t1 ← poisoned pm job attempt
@@ -123,7 +122,8 @@ def start_at : startPc → startL → Option (Act St Msg)
     let mut l := l
     if l.j_i < l.j_end then
       l := { l with j := l.j_i, j_i := l.j_i + 1 }
-      return .put (.Rec ({ kind := SUBMIT, w := (-(1 : Int)), job := l.j } : Rec)) (.start .p3 l)
+      let t1 ← ckI 32 l.j
+      return .put (.Rec ({ kind := SUBMIT, w := (-(1 : Int)), job := t1 } : Rec)) (.start .p3 l)
     else
       return .next (.start .p1 l)
 
@@ -172,26 +172,27 @@ def supervisor_at : supervisorPc → supervisorL → Option (Act St Msg)
       if (decide (l.r.kind ≥ PROBE)) then
         l := { l with t := l.sh.s }
         l := { l with emit_r := l.r }
-        let (t9, t10) ← (step ({ kind := (l.r.kind - PROBE), w := l.r.w, job := l.r.job } : Rec)).run l.t
-        l := { l with t := t10 }
-        l := { l with emit_ok := t9 }
+        let t9 ← ckI 32 (l.r.kind - PROBE)
+        let (t10, t11) ← (step ({ kind := t9, w := l.r.w, job := l.r.job } : Rec)).run l.t
+        l := { l with t := t11 }
+        l := { l with emit_ok := t10 }
         l := { l with emit_s := l.sh.s }
         l := { l with emit_m := ({ ev := l.emit_r, ok := l.emit_ok, v := [] } : Logged) }
-        let (t11, t12) ← (alpha l.emit_s).run l.emit_m.v
-        l := { l with emit_m := { l.emit_m with v := t12 } }
+        let (t12, t13) ← (alpha l.emit_s).run l.emit_m.v
+        l := { l with emit_m := { l.emit_m with v := t13 } }
         return .put (.Logged l.emit_m) (.supervisor .p3 l)
       else
-        let (t13, t14) ← (receive l.r).run l.sh
-        l := { l with sh := t14 }
-        let t15 := t13
-        l := { l with ok := t15.1 }
-        l := { l with restart := t15.2 }
+        let (t14, t15) ← (receive l.r).run l.sh
+        l := { l with sh := t15 }
+        let t16 := t14
+        l := { l with ok := t16.1 }
+        l := { l with restart := t16.2 }
         l := { l with emit_r := l.r }
         l := { l with emit_ok := l.ok }
         l := { l with emit_s := l.sh.s }
         l := { l with emit_m := ({ ev := l.emit_r, ok := l.emit_ok, v := [] } : Logged) }
-        let (t16, t17) ← (alpha l.emit_s).run l.emit_m.v
-        l := { l with emit_m := { l.emit_m with v := t17 } }
+        let (t17, t18) ← (alpha l.emit_s).run l.emit_m.v
+        l := { l with emit_m := { l.emit_m with v := t18 } }
         return .put (.Logged l.emit_m) (.supervisor .p5 l)
   | .p5, l => do
     let mut l := l
@@ -207,19 +208,19 @@ def supervisor_at : supervisorPc → supervisorL → Option (Act St Msg)
       return .next (.supervisor .p3 l)
   | .p6, l => do
     let mut l := l
-    let (t18, t19) ← (dispatch).run l.sh
-    l := { l with sh := t19 }
-    let t20 := t18
-    l := { l with w := t20.1 }
-    l := { l with j := t20.2.1 }
-    l := { l with a := t20.2.2 }
+    let (t19, t20) ← (dispatch).run l.sh
+    l := { l with sh := t20 }
+    let t21 := t19
+    l := { l with w := t21.1 }
+    l := { l with j := t21.2.1 }
+    l := { l with a := t21.2.2 }
     if (decide (l.w ≥ (0 : Int))) then
       l := { l with emit_r := ({ kind := TAKE, w := l.w, job := l.j } : Rec) }
       l := { l with emit_ok := true }
       l := { l with emit_s := l.sh.s }
       l := { l with emit_m := ({ ev := l.emit_r, ok := l.emit_ok, v := [] } : Logged) }
-      let (t21, t22) ← (alpha l.emit_s).run l.emit_m.v
-      l := { l with emit_m := { l.emit_m with v := t22 } }
+      let (t22, t23) ← (alpha l.emit_s).run l.emit_m.v
+      l := { l with emit_m := { l.emit_m with v := t23 } }
       return .put (.Logged l.emit_m) (.supervisor .p7 l)
     else
       return .next (.supervisor .p3 l)

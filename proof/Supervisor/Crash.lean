@@ -149,7 +149,7 @@ theorem att_recv {nw nj : Int} {c : Cfg} (hG : Good nw nj c) {r : Core.Rec} {res
   obtain ⟨hW, hI, -⟩ := greach hG.reach
   obtain ⟨-, hml⟩ := head_alone hG hin
   intro m hm
-  rcases receive_att c.sh hW hI hG.att r hpr hr with ⟨-, hkc, j0, hw0, hb0, hj0, hset⟩ | ⟨-, hsame⟩
+  rcases receive_att c.sh hW hI hG.att hG.sb r hpr (hG.room hin) hr with ⟨-, hkc, j0, hw0, hb0, hj0, hset⟩ | ⟨-, hsame⟩
   · rw [hset, List.getElem?_set]
     split
     · rename_i he
@@ -217,7 +217,7 @@ theorem psi_step {nw nj : Int} {c c' : Cfg} (hG : Good nw nj c) (hN : AttNN c) (
   | recv hp hf hin hk hpr hr =>
     rename_i sh sh' r rest x
     have hsh := finished_same hf; subst hsh
-    obtain ⟨b, g', att, h1, h2, hW', hI', hatt, hrecv⟩ := receive_spec c.sh hW hI hG.att r hpr
+    obtain ⟨b, g', att, h1, h2, hW', hI', hatt, hrecv⟩ := receive_spec c.sh hW hI hG.att hG.sb r hpr (hG.room hin)
     have hsh' := hr; rw [hrecv] at hsh'
     obtain ⟨hbx, rfl⟩ := Prod.mk.inj (Option.some.inj hsh'); obtain ⟨rfl, -⟩ := Prod.mk.inj hbx
     obtain ⟨ev, hte, hap⟩ := step_accept hpr h2
@@ -244,7 +244,7 @@ theorem psi_step {nw nj : Int} {c c' : Cfg} (hG : Good nw nj c) (hN : AttNN c) (
         have := hap; simp only [apply] at this; split at this
         · rename_i hc; rw [he] at hc; rw [hc.2] at hb; simp at hb
         · simp at this
-    rcases receive_att c.sh hW hI hG.att r hpr hr with ⟨-, hkc, j0, hw0, hb0, hj0, hset⟩ | ⟨hbk, hsame⟩
+    rcases receive_att c.sh hW hI hG.att hG.sb r hpr (hG.room hin) hr with ⟨-, hkc, j0, hw0, hb0, hj0, hset⟩ | ⟨hbk, hsame⟩
     · -- an accepted CRASH: `j0`'s attempts go up by one
       simp only at hset
       refine ⟨hJ, ?_, psi_mono hJ (fun j hj => ?_), fun m hm => ?_⟩

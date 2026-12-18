@@ -2,9 +2,11 @@
 # The runtime of the Goose subset `tools/goose2lean.py` translates
 
 Trusted, with the translator: these definitions are what an index, an indexed
-update, a remainder, an abort, and the threads and queues mean (goose_spec.md
-§6.2, §9.3, §11.2). Goose aborts the program on an index outside `0 ≤ i < len`
-and on a zero divisor; here that is `none`, as is a failed `assert`.
+update, a remainder, checked arithmetic, a push, an abort, and the threads and
+queues mean (goose_spec.md §6.2, §6.3, §9.3, §11.2). Goose aborts the program on
+an index outside `0 ≤ i < len`, on a zero divisor, on signed overflow and an
+out-of-range `as` (debug builds, which these are), and on a push past capacity;
+here that is `none`, as is a failed `assert`.
 -/
 
 namespace GooseRt
@@ -20,6 +22,24 @@ def setAt {α : Type} (a : List α) (i : Int) (v : α) : Option (List α) :=
 /-- `a % b`: Euclidean (`-7 % 3 == 2`), as Lean's; a zero divisor aborts. -/
 def emod (a b : Int) : Option Int :=
   if b = 0 then none else some (a % b)
+
+/-- A signed integer operation, or an `as`, at width `w` (§6.2, §6.3): a debug build
+aborts when the result does not fit. -/
+def ckI (w : Nat) (x : Int) : Option Int :=
+  if -(2 ^ (w - 1) : Int) ≤ x ∧ x < 2 ^ (w - 1) then some x else none
+
+/-- `a.push(x)` on a limited array of capacity `k` (§3.10): aborts when full. -/
+def pushc {α : Type} (k : Int) (a : List α) (x : α) : Option (List α) :=
+  if (a.length : Int) < k then some (a ++ [x]) else none
+
+theorem ckI_32 {x : Int} (h : -2147483648 ≤ x ∧ x < 2147483648) : ckI 32 x = some x := by
+  simp only [ckI]; rw [if_pos (by simp; omega)]
+
+theorem ckI_64 {x : Int} (h : -9223372036854775808 ≤ x ∧ x < 9223372036854775808) : ckI 64 x = some x := by
+  simp only [ckI]; rw [if_pos (by simp; omega)]
+
+theorem pushc_ok {α : Type} {k : Int} {a : List α} {x : α} (h : (a.length : Int) < k) :
+    pushc k a x = some (a ++ [x]) := by simp [pushc, h]
 
 /-! ## Threads and queues (§11.2)
 

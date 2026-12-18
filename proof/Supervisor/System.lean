@@ -118,7 +118,7 @@ def Local (pm : Int) (c : Cfg) : Option (supervisorPc × supervisorL) → Prop
         l.r.kind < Wire.PROBE ∧ (Core.receive l.r).run c.sh = some ((true, l.restart), l.sh) ∧ l.ok = true
     | .p6 => c.pc = .disp ∧ c.sh = l.sh
     | .p7 => c.pc = .disp ∧ c.sh = l.sh ∧ 0 ≤ l.w ∧ l.sh.attempts[l.j.toNat]? = some l.a
-    | .p1 => c.pc = .done
+    | .p1 => c.pc = .done ∧ c.sh = l.sh
     | .p2 => c.pc = .done
     | .p0 => False
 
@@ -211,17 +211,32 @@ theorem push_ne {p : Sys} {q i : Nat} {m : Msg} (h : i ≠ q) : p.push q m i = p
 theorem push_eq {p : Sys} {q : Nat} {m : Msg} : p.push q m q = p.queues q ++ [m] := by
   simp [Proc.push]
 
-/-- A worker aborts only on its job's first attempt. -/
-theorem worker_crash {job attempt pm : Int} (h : contained (worker job attempt pm) = false) : attempt = 0 := by
+/-- A worker aborts only on its job's first attempt: given the `i64` the command line
+parses `pm` into, `pm - 1` does not overflow. -/
+theorem worker_crash {job attempt pm : Int} (hpm : pm ≤ 9223372036854775807)
+    (h : contained (worker job attempt pm) = false) : attempt = 0 := by
   by_cases ha : attempt = 0
   · exact ha
   · exfalso; revert h
     simp only [contained, worker, poisoned, emod]
-    by_cases hp : pm > 0 <;> by_cases h0 : pm = 0 <;> simp [hp, h0, ha]
+    by_cases hp : pm > 0
+    · simp [hp, ha, show pm ≠ 0 by omega, ckI_64 (show -9223372036854775808 ≤ pm - 1 ∧ pm - 1 < 9223372036854775808 by omega)]
+    · simp [hp, ha]
+
+theorem reachable_J {W J : Nat} {s : State} (h : Reachable W J s) : s.J = J := by
+  induction h with
+  | init => rfl
+  | step e _ ha ih => rw [(apply_frame ha).2.1, ih]
+
+theorem reach_J {nw nj : Int} {c : Cfg} (h : Live.Reach nw nj c) : (abs c.sh.s).J = nj.toNat :=
+  reachable_J (greach (reach_good h).reach).2.2
+
+theorem reach_nj {nw nj : Int} {c : Cfg} (h : Live.Reach nw nj c) : 1 ≤ nj ∧ nj ≤ 64 :=
+  greach_nj (reach_good h).reach
 
 /-- A monitor reports: the abstraction's `complete` or `crash`. -/
 theorem corr_monitor {nw nj pm : Int} {p p' : Sys} {c : Cfg} (hR : Live.Reach nw nj c) (hC : Corr pm p c)
-    {l₁ l₂ : List St} {l : monitorL} (hs : p.threads = l₁ ++ St.monitor .p0 l :: l₂)
+    (hb : c.crashes + Ψ c ≤ nj.toNat) (hpm : pm ≤ 9223372036854775807) {l₁ l₂ : List St} {l : monitorL} (hs : p.threads = l₁ ++ St.monitor .p0 l :: l₂)
     (hA : After p p' l₁ l₂ (prog (.monitor .p0 l))) :
     ∃ c', Live.Reach nw nj c' ∧ Corr pm p' c' ∧ ((Live.Step c c' ∧ (c'.crashes = c.crashes ∨ (c'.crashes = c.crashes + 1 ∧ Ψ c' + 1 ≤ Ψ c))) ∨
       (c' = c ∧ ω p' < ω p)) := by
@@ -253,8 +268,11 @@ theorem corr_monitor {nw nj pm : Int} {p p' : Sys} {c : Cfg} (hR : Live.Reach nw
     unfold report
     cases hk : contained (worker l.job l.attempt l.pm)
     · have h0 : c.sh.attempts.getD l.job.toNat 0 = 0 := by
-        rw [List.getD_eq_getElem?_getD, hC.matt l (by rw [hs]; simp), worker_crash hk]; rfl
-      exact ⟨_, .crash hsplit, Or.inr ⟨rfl, psi_crash hG hsplit h0⟩, rfl, rfl, rfl, rfl, rfl⟩
+        rw [List.getD_eq_getElem?_getD, hC.matt l (by rw [hs]; simp),
+          worker_crash (by rw [hC.mpm .p0 l (by rw [hs]; simp)]; exact hpm) hk]; rfl
+      have hψ := psi_crash hG hsplit h0
+      have := reach_nj hR
+      exact ⟨_, .crash hsplit (by omega), Or.inr ⟨rfl, hψ⟩, rfl, rfl, rfl, rfl, rfl⟩
     · exact ⟨_, .complete hsplit, Or.inl rfl, rfl, rfl, rfl, rfl, rfl⟩
   refine ⟨c', .step hR hr, ⟨hC.ok, fun i hi2 => by dsimp only; rw [hq i (by omega)]; exact hC.other i hi2, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩, Or.inl ⟨hr, hcr⟩⟩
   · intro t ht hst
@@ -381,7 +399,29 @@ theorem sup_p3 (l : supervisorL) (hl : l.live = true) :
   | none => rfl
   | some x => obtain ⟨b, sh⟩ := x; cases b <;> rfl
 
-theorem sup_p4 (l : supervisorL) (h6 : l.r.kind < Core.STOP) :
+/-- The supervisor's arrays are within their capacities, so `alpha` fits `out`. -/
+def Lb (g : Core.Sup) : Prop := g.slot.length ≤ 16 ∧ g.job.length ≤ 64
+
+theorem wf_lb {g : Core.Sup} (h : WF g) : Lb g := ⟨h.2.2.2.2.1, h.2.2.2.2.2⟩
+
+theorem recv_lb {nw nj : Int} {c : Cfg} (hG : Good nw nj c) {r : Core.Rec} {rest : List Core.Rec}
+    (hin : c.inbox = r :: rest) (hk : r.kind < Wire.PROBE) :
+    ∀ x, (Core.receive r).run c.sh = some x → Lb x.2.s := by
+  obtain ⟨hW, hI, -⟩ := greach hG.reach
+  obtain ⟨b, g', att, -, -, hW', -, -, hrecv⟩ := receive_spec c.sh hW hI hG.att hG.sb r hk (hG.room hin)
+  intro x hx; rw [hrecv] at hx; cases Option.some.inj hx; exact wf_lb hW'
+
+theorem disp_lb {nw nj : Int} {c : Cfg} (hG : Good nw nj c) :
+    ∀ x, Core.dispatch.run c.sh = some x → Lb x.2.s := by
+  obtain ⟨hW, hI, -⟩ := greach hG.reach
+  intro x hx
+  rcases dispatch_spec c.sh hW hI hG.att with hl | hr
+  · rw [hl.1] at hx; cases Option.some.inj hx; exact wf_lb hW
+  · obtain ⟨_, _, g', _, _, _, _, hW', _, _, _, hd⟩ := hr
+    rw [hd] at hx; cases Option.some.inj hx; exact wf_lb hW'
+
+theorem sup_p4 (l : supervisorL) (h6 : l.r.kind < Core.STOP)
+    (hL : ∀ x, (Core.receive l.r).run l.sh = some x → Lb x.2.s) :
     prog (.supervisor .p4 l) = ((Core.receive l.r).run l.sh).bind (fun x =>
       some (.put (.Logged (logm l.r x.1.1 x.2.s)) (.supervisor .p5
         { l with sh := x.2, ok := x.1.1, restart := x.1.2, emit_r := l.r, emit_ok := x.1.1, emit_s := x.2.s,
@@ -391,35 +431,37 @@ theorem sup_p4 (l : supervisorL) (h6 : l.r.kind < Core.STOP) :
   have h2 : decide (l.r.kind ≥ Threads.PROBE) = false := by
     rw [decide_eq_false_iff_not]; simp only [Core.STOP, Threads.PROBE] at h6 ⊢; omega
   simp only [prog, supervisor_at, h1, h2]
-  cases Core.receive l.r |>.run l.sh with
+  cases h : (Core.receive l.r).run l.sh with
   | none => rfl
-  | some x => simp [alpha_run, logm]
+  | some x => simp [alpha_run _ (hL x h), logm]
 
 theorem sup_p5 (l : supervisorL) (hl : l.live = true) (hok : l.ok = true) :
     prog (.supervisor .p5 l) = some (if 0 ≤ l.restart
       then .put (.Rec ⟨Core.RESTART, l.restart, -1⟩) (.supervisor .p6 l) else .next (.supervisor .p6 l)) := by
   simp only [prog, supervisor_at, hl, hok]; by_cases h : 0 ≤ l.restart <;> simp [h]
 
-theorem sup_p6 (l : supervisorL) :
+theorem sup_p6 (l : supervisorL) (hL : ∀ x, Core.dispatch.run l.sh = some x → Lb x.2.s) :
     prog (.supervisor .p6 l) = (Core.dispatch.run l.sh).bind (fun x =>
       if 0 ≤ x.1.1 then some (.put (.Logged (logm ⟨Core.TAKE, x.1.1, x.1.2.1⟩ true x.2.s)) (.supervisor .p7
         { l with sh := x.2, w := x.1.1, j := x.1.2.1, a := x.1.2.2, emit_r := ⟨Core.TAKE, x.1.1, x.1.2.1⟩,
                  emit_ok := true, emit_s := x.2.s, emit_m := logm ⟨Core.TAKE, x.1.1, x.1.2.1⟩ true x.2.s }))
       else some (.next (.supervisor .p3 { l with sh := x.2, w := x.1.1, j := x.1.2.1, a := x.1.2.2 }))) := by
   simp only [prog, supervisor_at]
-  cases Core.dispatch.run l.sh with
+  cases h : Core.dispatch.run l.sh with
   | none => rfl
-  | some x => obtain ⟨⟨w, j, a⟩, sh⟩ := x; by_cases hw : 0 ≤ w <;> simp [hw, alpha_run, logm]
+  | some x =>
+    have := alpha_run _ (hL x h)
+    obtain ⟨⟨w, j, a⟩, sh⟩ := x; by_cases hw : 0 ≤ w <;> simp_all [logm]
 
 theorem sup_p7 (l : supervisorL) :
     prog (.supervisor .p7 l) =
       some (.spawn (.monitor .p0 { (default : monitorL) with w := l.w, job := l.j, attempt := l.a, pm := l.pm })
         (.supervisor .p6 l)) := rfl
 
-theorem sup_p1 (l : supervisorL) :
+theorem sup_p1 (l : supervisorL) (hL : Lb l.sh.s) :
     prog (.supervisor .p1 l) = some (.put (.Logged (logm ENDr true l.sh.s)) (.supervisor .p2
       { l with emit_r := ENDr, emit_ok := true, emit_s := l.sh.s, emit_m := logm ENDr true l.sh.s })) := by
-  simp [prog, supervisor_at, alpha_run, logm, ENDr]
+  simp [prog, supervisor_at, alpha_run _ hL, logm, ENDr]
 
 theorem sup_p2 (l : supervisorL) : prog (.supervisor .p2 l) = some .exit := rfl
 
@@ -478,7 +520,7 @@ theorem corr_sup {nw nj pm : Int} {p p' : Sys} {c : Cfg} (hR : Live.Reach nw nj 
         simp only [hf, Option.bind_some, if_true, After] at hA
         have S := Live.Step.finish hpc (hsh ▸ hf)
         exact ⟨_, .step hR S, mv (fun l' h => by dsimp only; first | exact hC.matt l' h | (rw [← hsh]; exact hC.matt l' h)) hA (fun _ _ => rfl) (by simpa [front] using hq)
-          (by simpa [pend] using hm) (by simpa [tail] using hlog) ⟨hlive, hpm, rfl⟩, Or.inl ⟨S, Or.inl rfl⟩⟩
+          (by simpa [pend] using hm) (by simpa [tail] using hlog) ⟨hlive, hpm, rfl, hsh⟩, Or.inl ⟨S, Or.inl rfl⟩⟩
       | false =>
         simp only [hf, Option.bind_some, Bool.false_eq_true, if_false, After] at hA
         obtain ⟨m, rest, s', h0, hk, hA⟩ := hA
@@ -502,7 +544,7 @@ theorem corr_sup {nw nj pm : Int} {p p' : Sys} {c : Cfg} (hR : Live.Reach nw nj 
     have h6 := head_kind hG hin
     have hp8 : l.r.kind < Wire.PROBE := by simp [Core.STOP, Wire.PROBE] at h6 ⊢; omega
     have hn6 : l.r.kind ≠ Core.STOP := by simp [Core.STOP] at h6 ⊢; omega
-    rw [sup_p4 l h6] at hA
+    rw [sup_p4 l h6 (by rw [← hsh]; exact recv_lb hG hin hp8)] at hA
     cases hr : (Core.receive l.r).run l.sh with
     | none => exact (no_bad hR (.recvFault hpc (hsh ▸ hf) hin hn6 hp8 (hsh ▸ hr)) (Or.inr rfl)).elim
     | some x =>
@@ -539,7 +581,7 @@ theorem corr_sup {nw nj pm : Int} {p p' : Sys} {c : Cfg} (hR : Live.Reach nw nj 
       · exact ⟨hlive, hpm, rfl, rfl⟩
   | p6 =>
     obtain ⟨hpc, hsh⟩ := hloc
-    rw [sup_p6 l] at hA
+    rw [sup_p6 l (by rw [← hsh]; exact disp_lb hG)] at hA
     cases hd : Core.dispatch.run l.sh with
     | none => exact (no_bad hR (.dispFault hpc (hsh ▸ hd)) (Or.inr rfl)).elim
     | some x =>
@@ -575,14 +617,14 @@ theorem corr_sup {nw nj pm : Int} {p p' : Sys} {c : Cfg} (hR : Live.Reach nw nj 
     · simpa [tail] using hlog
     · exact ⟨hlive, hpm, hpc, hsh⟩
   | p1 =>
-    rw [sup_p1 l] at hA; simp only [After] at hA
+    rw [sup_p1 l (by rw [← hloc.2]; exact wf_lb hW)] at hA; simp only [After] at hA
     refine ⟨c, hR, mv hC.matt hA (fun i hi => push_ne (by simp [Msg.q]; omega)) ?_ ?_ ?_ ?_,
       Or.inr ⟨rfl, ωmv hA (by simp [ωs])⟩⟩
     · simpa [front, Proc.push, Msg.q] using hq
     · simpa [pend] using hm
     · have := LogIs.snoc (by simpa [tail] using hlog) (logm ENDr true l.sh.s) rfl
       simpa [tail, Proc.push, Msg.q, logm] using this
-    · exact ⟨hlive, hpm, hloc⟩
+    · exact ⟨hlive, hpm, hloc.1⟩
   | p2 =>
     rw [sup_p2 l] at hA; simp only [After] at hA; subst hA
     refine ⟨c, hR, corr_move hC hs (new := []) (extra := []) (by simp) (Or.inl rfl) (Or.inl rfl) hC.matt hC.ok
@@ -600,9 +642,12 @@ theorem sup_p0 (l : supervisorL) :
       some (.put (.Logged (logm INITr true sh.s)) (.supervisor .p3
         { l with sh := sh, emit_r := INITr, emit_ok := true, emit_s := sh.s, emit_m := logm INITr true sh.s }))) := by
   simp only [prog, supervisor_at]
-  cases Core.shell_new l.nw l.nj with
+  cases h : Core.shell_new l.nw l.nj with
   | none => rfl
-  | some sh => simp [alpha_run, logm, INITr]
+  | some sh =>
+    have hb := sup_new_bounds (shell_new_spec h).1
+    have hL : Lb sh.s := by rw [sup_new_some (shell_new_spec h).1]; simp [Lb, CoreRefines.sup0]; omega
+    simp [alpha_run _ hL, logm, INITr]
 
 /-- The supervisor `start` spawns. -/
 def sup0 (nw nj pm : Int) : supervisorL := { (default : supervisorL) with nw, nj, live := true, pm }
@@ -620,10 +665,6 @@ inductive Boot (nw nj pm : Int) (p : Sys) : Prop where
   | s2 {ls : startL} : p.threads = [.start .p2 ls, .supervisor .p0 (sup0 nw nj pm)] →
       OnlyRecs p (submits nj.toNat) → Boot nw nj pm p
   | s4 : p.threads = [.supervisor .p0 (sup0 nw nj pm)] → OnlyRecs p (submits nj.toNat) → Boot nw nj pm p
-
-/-- Every reachable configuration is booting or stands for a reachable abstract one. -/
-def Inv (nw nj pm : Int) (p : Sys) : Prop :=
-  (p.aborted = false ∧ Boot nw nj pm p) ∨ ∃ c, Live.Reach nw nj c ∧ Corr pm p c
 
 theorem submits_succ (n : Nat) : submits (n + 1) = submits n ++ [⟨Core.SUBMIT, -1, (n : Int)⟩] := by
   simp [submits, List.range_succ]
@@ -691,7 +732,11 @@ theorem boot_step {nw nj pm : Int} (h0 : ∃ sh, Core.shell_new nw nj = some sh)
   | @s3 l ht hnw hnj hpm hje hi0 hile hq =>
     obtain ⟨rfl, rfl, rfl⟩ := one hs ht
     by_cases hlt : l.j_i < l.j_end
-    · simp only [prog, start_at, hlt, if_true, After] at hA; subst hA
+    · have hb := sup_new_bounds (shell_new_spec hsh).1
+      simp only [prog, start_at, hlt, if_true, After, bind_pure_comp] at hA
+      rw [ckI_32 (show -2147483648 ≤ l.j_i ∧ l.j_i < 2147483648 by omega)] at hA
+      try simp only [Option.map_some, Option.bind_some, Option.some.injEq] at hA
+      subst hA
       refine Or.inl ⟨hok, .s3 (l := { l with j := l.j_i, j_i := l.j_i + 1 }) rfl hnw hnj hpm hje (by simp; omega)
         (Or.inl (by simp; omega)) ⟨?_, ?_⟩, by simp only [ht, List.nil_append, List.cons_append, List.singleton_append, bμ]; omega⟩
       · have : (l.j_i + 1).toNat = l.j_i.toNat + 1 := by omega
@@ -727,7 +772,7 @@ theorem boot_step {nw nj pm : Int} (h0 : ∃ sh, Core.shell_new nw nj = some sh)
 /-! ## The live system -/
 
 theorem corr_step {nw nj pm : Int} {p p' : Sys} {c : Cfg} (hR : Live.Reach nw nj c) (hC : Corr pm p c)
-    (h : SStep p p') : ∃ c', Live.Reach nw nj c' ∧ Corr pm p' c' ∧ ((Live.Step c c' ∧ (c'.crashes = c.crashes ∨ (c'.crashes = c.crashes + 1 ∧ Ψ c' + 1 ≤ Ψ c))) ∨
+    (hb : c.crashes + Ψ c ≤ nj.toNat) (hpm : pm ≤ 9223372036854775807) (h : SStep p p') : ∃ c', Live.Reach nw nj c' ∧ Corr pm p' c' ∧ ((Live.Step c c' ∧ (c'.crashes = c.crashes ∨ (c'.crashes = c.crashes + 1 ∧ Ψ c' + 1 ≤ Ψ c))) ∨
       (c' = c ∧ ω p' < ω p)) := by
   obtain ⟨l₁, s, l₂, -, hs, hA⟩ := step_cases h
   have hmem : s ∈ p.threads := by rw [hs]; simp
@@ -739,51 +784,91 @@ theorem corr_step {nw nj pm : Int} {p p' : Sys} {c : Cfg} (hR : Live.Reach nw nj
   | supervisor pc l => exact corr_sup hR hC hs hA
   | monitor pc l =>
     cases pc with
-    | p0 => exact corr_monitor hR hC hs hA
+    | p0 => exact corr_monitor hR hC hb hpm hs hA
     | p1 =>
       have hA' : p' = { p with threads := l₁ ++ l₂ } := hA
       exact ⟨c, hR, corr_exit hC hs rfl rfl hA', Or.inr ⟨rfl, (by subst hA'; simp only [ω, hs, List.map_append, List.map_cons, List.map_nil, List.sum_append, List.sum_cons, List.sum_nil, ωs]; omega)⟩⟩
 
-theorem inv_step {nw nj pm : Int} (h0 : ∃ sh, Core.shell_new nw nj = some sh) {p p' : Sys}
-    (hI : Inv nw nj pm p) (h : SStep p p') : Inv nw nj pm p' := by
-  rcases hI with ⟨hok, hB⟩ | ⟨c, hR, hC⟩
+theorem reach_attnn {nw nj : Int} {c : Cfg} (h : Live.Reach nw nj c) : AttNN c := by
+  induction h with
+  | init h0 => intro a ha; rw [(shell_new_spec h0).2.2.2 a ha]; exact Int.le_refl 0
+  | @step c c' hr hs ih =>
+    by_cases hcr : c'.crashes = c.crashes
+    · have hok := shell_safe (Live.Reach.step hr hs)
+      exact (psi_step (reach_good hr) ih hs hok hcr).2.1
+    · cases hs <;> first | exact ih | simp at hcr
+
+/-- What holds between a reachable system and the configuration it stands for: the
+crashes so far and the jobs that can still crash are at most `nj`. -/
+structure TI (nw nj pm : Int) (p : Sys) (c : Cfg) : Prop where
+  reach : Live.Reach nw nj c
+  corr : Corr pm p c
+  bound : c.crashes + Ψ c ≤ nj.toNat
+
+theorem ti_init {nw nj pm : Int} {p : Sys} {sh : Core.Shell} (hsh : Core.shell_new nw nj = some sh)
+    (hC : Corr pm p (cfg0 nj sh)) : TI nw nj pm p (cfg0 nj sh) := by
+  have hR := Live.Reach.init hsh
+  refine ⟨hR, hC, ?_⟩
+  have := count_le (abs sh.s).J (fresh (cfg0 nj sh)); have := reach_J hR
+  simp only [Ψ, cfg0] at *; omega
+
+theorem ti_step {nw nj pm : Int} {p p' : Sys} {c : Cfg} (hpm : pm ≤ 9223372036854775807)
+    (hT : TI nw nj pm p c) (h : SStep p p') :
+    ∃ c', TI nw nj pm p' c' ∧ ((Live.Step c c' ∧ c'.crashes ≤ nj.toNat) ∨ (c' = c ∧ ω p' < ω p)) := by
+  obtain ⟨c', hR', hC', hS⟩ := corr_step hT.reach hT.corr hT.bound hpm h
+  rcases hS with ⟨S, hcr⟩ | ⟨hc, hω⟩
+  · have hb : c'.crashes + Ψ c' ≤ nj.toNat := by
+      rcases hcr with hcr | ⟨hcr, hψ⟩
+      · have := (psi_step (reach_good hT.reach) (reach_attnn hT.reach) S (shell_safe hR') hcr).2.2.1
+        have := hT.bound; omega
+      · have := hT.bound; omega
+    exact ⟨c', ⟨hR', hC', hb⟩, Or.inl ⟨S, by omega⟩⟩
+  · exact ⟨c', ⟨hR', hC', by rw [hc]; exact hT.bound⟩, Or.inr ⟨hc, hω⟩⟩
+
+/-- Every reachable configuration is booting or stands for a reachable abstract one. -/
+def Inv (nw nj pm : Int) (p : Sys) : Prop :=
+  (p.aborted = false ∧ Boot nw nj pm p) ∨ ∃ c, TI nw nj pm p c
+
+theorem inv_step {nw nj pm : Int} (h0 : ∃ sh, Core.shell_new nw nj = some sh) (hpm : pm ≤ 9223372036854775807)
+    {p p' : Sys} (hI : Inv nw nj pm p) (h : SStep p p') : Inv nw nj pm p' := by
+  rcases hI with ⟨hok, hB⟩ | ⟨c, hT⟩
   · rcases boot_step h0 hok hB h with ⟨hok', hB', -⟩ | ⟨sh, hsh, hC'⟩
     · exact Or.inl ⟨hok', hB'⟩
-    · exact Or.inr ⟨cfg0 nj sh, .init hsh, hC'⟩
-  · obtain ⟨c', hR', hC', -⟩ := corr_step hR hC h; exact Or.inr ⟨c', hR', hC'⟩
+    · exact Or.inr ⟨cfg0 nj sh, ti_init hsh hC'⟩
+  · obtain ⟨c', hT', -⟩ := ti_step hpm hT h; exact Or.inr ⟨c', hT'⟩
 
-theorem reach_inv {nw nj pm : Int} (h0 : ∃ sh, Core.shell_new nw nj = some sh) {p : Sys}
-    (h : SReach nw nj pm p) : Inv nw nj pm p := by
+theorem reach_inv {nw nj pm : Int} (h0 : ∃ sh, Core.shell_new nw nj = some sh) (hpm : pm ≤ 9223372036854775807)
+    {p : Sys} (h : SReach nw nj pm p) : Inv nw nj pm p := by
   induction h with
   | init => exact Or.inl ⟨rfl, .s0 rfl rfl rfl rfl ⟨rfl, fun _ _ => rfl⟩⟩
-  | step _ hs ih => exact inv_step h0 ih hs
+  | step _ hs ih => exact inv_step h0 hpm ih hs
 
 /-- **Safety of the live system.** No thread of `system` ever aborts the program: no
 assert, bounds check or refused event, in any interleaving. -/
-theorem sys_safe {nw nj pm : Int} (h0 : ∃ sh, Core.shell_new nw nj = some sh) {p : Sys}
-    (h : SReach nw nj pm p) : p.aborted = false := by
-  rcases reach_inv h0 h with ⟨hok, -⟩ | ⟨c, -, hC⟩
+theorem sys_safe {nw nj pm : Int} (h0 : ∃ sh, Core.shell_new nw nj = some sh)
+    (hpm : pm ≤ 9223372036854775807) {p : Sys} (h : SReach nw nj pm p) : p.aborted = false := by
+  rcases reach_inv h0 hpm h with ⟨hok, -⟩ | ⟨c, ⟨-, hC, -⟩⟩
   · exact hok
   · exact hC.ok
 
 /-- **The output is a model behaviour.** The Logged queue (the trace `main` writes) is empty
 until the supervisor starts; then it is INIT, the events of a run the model accepts, all
 accepted, and at most one more: the event being committed, or END. -/
-theorem sys_refines {nw nj pm : Int} (h0 : ∃ sh, Core.shell_new nw nj = some sh) {p : Sys}
-    (h : SReach nw nj pm p) : p.queues 1 = [] ∨ ∃ log t evs, Replays (init nw.toNat nj.toNat) log t ∧
+theorem sys_refines {nw nj pm : Int} (h0 : ∃ sh, Core.shell_new nw nj = some sh)
+    (hpm : pm ≤ 9223372036854775807) {p : Sys} (h : SReach nw nj pm p) : p.queues 1 = [] ∨ ∃ log t evs, Replays (init nw.toNat nj.toNat) log t ∧
       LogIs (p.queues 1) (INITr :: log ++ evs) ∧ evs.length ≤ 1 := by
-  rcases reach_inv h0 h with ⟨-, hB⟩ | ⟨c, hR, hC⟩
+  rcases reach_inv h0 hpm h with ⟨-, hB⟩ | ⟨c, ⟨hR, hC, -⟩⟩
   · left; cases hB <;> rename_i hq <;> exact hq.2 1 (by omega)
   · refine Or.inr ⟨c.log, _, tail (supv p.threads), shell_refines hR, hC.log, ?_⟩
     unfold tail; split <;> simp
 
 /-- **The end.** When every thread has returned, the trace is INIT, a model run, END; every
 job is done, no worker is busy or down, and no message is left. -/
-theorem sys_settled {nw nj pm : Int} (h0 : ∃ sh, Core.shell_new nw nj = some sh) {p : Sys}
-    (h : SReach nw nj pm p) (hend : p.threads = []) : ∃ c, Live.Reach nw nj c ∧
+theorem sys_settled {nw nj pm : Int} (h0 : ∃ sh, Core.shell_new nw nj = some sh)
+    (hpm : pm ≤ 9223372036854775807) {p : Sys} (h : SReach nw nj pm p) (hend : p.threads = []) : ∃ c, Live.Reach nw nj c ∧
       LogIs (p.queues 1) (INITr :: c.log ++ [ENDr]) ∧ p.queues 0 = [] ∧
       allDone (abs c.sh.s) ∧ ∀ w, w < c.sh.s.slot.length → (abs c.sh.s).slot w = .idle := by
-  rcases reach_inv h0 h with ⟨-, hB⟩ | ⟨c, hR, hC⟩
+  rcases reach_inv h0 hpm h with ⟨-, hB⟩ | ⟨c, ⟨hR, hC, -⟩⟩
   · cases hB <;> simp_all
   · have hsv : supv p.threads = none := by rw [hend]; rfl
     have hloc := hC.loc; rw [hsv] at hloc

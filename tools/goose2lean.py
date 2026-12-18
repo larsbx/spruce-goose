@@ -14,9 +14,11 @@ Semantics (the translator's, stated once; the runtime is proof/Supervisor/GooseR
   the argument must be that same reference, or one of its fields, which the
   call runs on and writes back); any other function is in `Option`.
   `none` is an abort: a failed assert, an index out of bounds.
-  integers -> Int (overflow is not modelled); bool -> Bool; T[..N] -> List T
-  (the capacity N is not modelled); a[i] -> idx, a[i] = v -> setAt (both abort
-  out of bounds); x.len -> length; push -> append; clear -> []; ++ -> + 1.
+  integers -> Int, every signed + - * and `as` checked at its width (`ckI w`:
+  a debug build aborts on overflow, and so does the model); bool -> Bool;
+  T[..N] -> List T, push -> `pushc N` (aborts at capacity); a[i] -> idx,
+  a[i] = v -> setAt (both abort out of bounds); x.len -> length; clear -> [];
+  ++ -> + 1 (checked). An operation on constants alone is folded, unchecked.
   A reference the body never writes is passed by value; at most one is written.
   && and || short-circuit; == / != on any type -> decide (=) / decide (≠).
   struct -> structure; enum -> inductive whose fielded variants carry a
@@ -31,6 +33,7 @@ import sys
 TOKEN = re.compile(r"""\s*(?:(//[^\n]*)|("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')|(0x[0-9A-Fa-f]+|\d+)|([A-Za-z_][A-Za-z_0-9]*(?:::[A-Za-z_]\w*)*)|"""
                    r'(\+\+|--|==|!=|>=|<=|&&|\|\||->|=>|\.\.|[{}()\[\],;:.=<>+\-*/%!&|?@#$^~]))')
 INT_TYPES = {"i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "isize", "usize"}
+WIDTH = {"i8": 8, "i16": 16, "i32": 32, "i64": 64, "isize": 64}
 CMP = {"==": "=", "!=": "≠", ">=": "≥", "<=": "≤", ">": ">", "<": "<"}
 ARITH = {"+", "-", "*"}
 LEAN_RESERVED = {"rec", "recOn", "casesOn", "noConfusion", "mk", "brecOn", "below", "ibelow", "binductionOn", "ndrec"}
@@ -154,8 +157,8 @@ class Parser:
         if self.peek() == "." and self.peek(1) != ".":
             self.eat(); n = ("variant", n, self.ident())
         if self.peek() == "[":
-            self.eat(); self.eat(".."); self.expr(); self.eat("]")
-            n = ("array", n)
+            self.eat(); self.eat(".."); cap = self.expr(); self.eat("]")
+            n = ("array", n, cap)
         if self.peek() == "&":
             self.eat(); n = ("ref", n)
         return n
@@ -392,6 +395,8 @@ class Tr:
         if k == "bool" or (k == "bin" and e[1] in CMP or e[1] in ("&&", "||") if k == "bin" else False) or k == "not":
             return "bool"
         if k == "bin":
+            if e[1] in ARITH:
+                return self.arith_ty(e, env) or "i64"
             return self.tyof(e[2], env)
         if k == "as":
             return e[2]
@@ -419,6 +424,28 @@ class Tr:
         if k == "lit":
             return e[1] if e[2] is None else e[1]
         return None
+
+    def const_expr(self, e):
+        """An integer expression of literals and named constants: it adapts to its use."""
+        if e[0] == "int":
+            return True
+        if e[0] == "neg":
+            return self.const_expr(e[1])
+        if e[0] == "name":
+            return e[1] in self.consts
+        if e[0] == "bin" and e[1] in ARITH:
+            return self.const_expr(e[2]) and self.const_expr(e[3])
+        return False
+
+    def arith_ty(self, e, env):
+        """The type an arithmetic operation runs at: its operands' common (widest) type;
+        None when both are constants (folded at compile time)."""
+        ts = [self.tyof(x, env) for x in (e[2], e[3]) if not self.const_expr(x)]
+        if not ts:
+            return None
+        if any(t not in WIDTH for t in ts):
+            raise Refused(f"arithmetic at {ts}: only signed integers are modelled")
+        return max(ts, key=lambda t: WIDTH[t])
 
     def callee(self, e, env):
         if e[1][0] != "name":
@@ -453,9 +480,11 @@ class Tr:
             s, t = self.ex(e[1], cx)
             return s, f"(!{t})"
         if k == "as":
-            if self.ty(e[2]) != "Int":
-                raise Refused("cast to a non-integer")
-            return self.ex(e[1], cx)
+            if e[2] not in WIDTH:
+                raise Refused(f"cast to {e[2]}: only signed integers are modelled")
+            s, t = self.ex(e[1], cx)
+            v = self.fresh()
+            return s + [f"let {v} ← ckI {WIDTH[e[2]]} {t}"], v
         if k == "name":
             n = e[1]
             if n == cx["ref"]:
@@ -497,7 +526,11 @@ class Tr:
             if op in CMP:
                 return s1 + s2, f"(decide ({a} {CMP[op]} {b}))"
             if op in ARITH:
-                return s1 + s2, f"({a} {op} {b})"
+                at = self.arith_ty(e, cx["env"])
+                if at is None:
+                    return s1 + s2, f"({a} {op} {b})"
+                v = self.fresh()
+                return s1 + s2 + [f"let {v} ← ckI {WIDTH[at]} ({a} {op} {b})"], v
             if op == "%":
                 v = self.fresh()
                 return s1 + s2 + [f"let {v} ← emod {a} {b}"], v
@@ -692,7 +725,13 @@ class Tr:
         if rhs[0] == "push":
             s, cur = self.ex(rhs[1], cx)
             s2, v = self.ex(rhs[2], cx)
-            val_s, val = s + s2, f"({cur} ++ [{v}])"
+            at = self.tyof(rhs[1], cx["env"])
+            at = at[1] if isinstance(at, tuple) and at[0] == "ref" else at
+            if not (isinstance(at, tuple) and at[0] == "array" and len(at) == 3):
+                raise Refused("push onto a non-array")
+            s3, cap = self.ex(at[2], cx)
+            nv = self.fresh()
+            val_s, val = s + s2 + s3 + [f"let {nv} ← pushc {cap} {cur} {v}"], nv
         else:
             val_s, val = self.ex(rhs, cx)
         path = []
