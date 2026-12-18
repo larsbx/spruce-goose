@@ -748,4 +748,290 @@ theorem inner (n F k bmax : Nat)
         by rw [hK ORC (by simp)]; exact H.orc, by rw [hK BUDGET (by simp)]; exact H.bud,
         by rw [hK FUEL (by simp [Kp])]; exact H.fuel, by rw [hK LOG (by simp)]; exact H.log, H.si, H.kinds, H.crash⟩
 
+/-! ## The outer loop -/
+
+theorem alldone_iff (g : Core.Sup) : allDone (abs g) ↔ ∀ x ∈ g.job, x = .Done := by
+  simp only [allDone, abs, decide_eq_true_eq]
+  constructor
+  · intro h x hx
+    obtain ⟨i, hi, rfl⟩ := List.getElem_of_mem hx
+    have := h i hi; rw [List.getElem?_eq_getElem hi] at this; simpa using this
+  · intro h i hi; rw [List.getElem?_eq_getElem hi]; simp [h _ (List.getElem_mem hi)]
+
+/-- The loop's condition: not (live and finished). -/
+theorem cond_ev (c : Calls) (σ : Store) (l : supervisorL) (h202 : σ 202 = .bool l.live)
+    (h204 : σ 204 = encShell l.sh) :
+    ∃ σf, ev c (.not (.and (.var 202) finE)) σ =
+        .ok (.v (.bool (!(l.live && (decide (allDone (abs l.sh.s)) && decide (l.sh.pending = 0))))), σf) ∧
+      ∀ j, j ≠ 214 → j ≠ 215 → j ≠ 216 → σf j = σ j := by
+  cases hl : l.live
+  · exact ⟨σ, by simp [ev, seqV, need, ret1, h202, hl, asBool], fun _ _ _ _ => rfl⟩
+  · obtain ⟨σf, he, hf⟩ := fin_ev c σ l.sh h204
+    refine ⟨σf, ?_, hf⟩
+    have e : decide (allDone (abs l.sh.s)) = decide (∀ x ∈ l.sh.s.job, x = .Done) := by
+      simp only [decide_eq_decide]; exact alldone_iff _
+    simp [ev, seqV, need, ret1, h202, hl, asBool, he, e]
+
+/-- The `Logged` message of a received record, and the supervisor's locals after it. -/
+def rcM (r : Core.Rec) (ok : Bool) (sh : Core.Shell) : Threads.Logged := ⟨r, ok, alist sh.s⟩
+
+def rcL (l : supervisorL) (r : Core.Rec) (sh : Core.Shell) (ok : Bool) (x : Int) : supervisorL :=
+  { l with r := r, sh := sh, ok := ok, restart := x, emit_r := r, emit_ok := ok, emit_s := sh.s, emit_m := rcM r ok sh }
+
+theorem m_p3_fin (l : supervisorL) (h : (l.live && (decide (allDone (abs l.sh.s)) && decide (l.sh.pending = 0))) = true) :
+    prog (.supervisor .p3 l) = some (.next (.supervisor .p1 l)) := by
+  simp only [Bool.and_eq_true, decide_eq_true_eq] at h
+  obtain ⟨h1, h2, h3⟩ := h
+  cases l; simp_all [prog, supervisor_at, finished_spec]
+
+theorem m_p3_get (l : supervisorL) (h : (l.live && (decide (allDone (abs l.sh.s)) && decide (l.sh.pending = 0))) = false) :
+    ∃ k, prog (.supervisor .p3 l) = some (.get 0 k) ∧ ∀ r, k (.Rec r) = some (.supervisor .p4 { l with r := r }) := by
+  refine ⟨fun m => match m with | .Rec v => some (.supervisor .p4 { l with r := v }) | _ => none, ?_,
+    fun r => rfl⟩
+  cases hl : l.live
+  · simp [prog, supervisor_at, hl]; funext m; cases m <;> rfl
+  · simp only [hl, Bool.true_and, Bool.and_eq_false_iff, decide_eq_false_iff_not] at h
+    simp [prog, supervisor_at, finished_spec, hl]
+    rcases h with h | h <;> simp [h] <;> (funext m; cases m <;> rfl)
+
+theorem m_p4_stop (l : supervisorL) (r : Core.Rec) (h : r.kind = 6) :
+    prog (.supervisor .p4 { l with r := r }) = some (.next (.supervisor .p1 { l with r := r })) := by
+  simp [prog, supervisor_at, h, Core.STOP]
+
+theorem m_p4_recv (l : supervisorL) (r : Core.Rec) (h6 : r.kind ≠ 6) (h8 : r.kind < 8) {b : Bool} {x : Int}
+    {sh' : Core.Shell} (hW : WF sh'.s) (hr : (Core.receive r).run l.sh = some ((b, x), sh')) :
+    prog (.supervisor .p4 { l with r := r }) =
+      some (.put (.Logged (rcM r b sh')) (.supervisor .p5 (rcL l r sh' b x))) := by
+  simp [prog, supervisor_at, h6, Core.STOP, Threads.PROBE, show ¬ r.kind ≥ 8 by omega, hr, m_alpha _ hW, rcM, rcL]
+
+theorem m_p5 (l : supervisorL) (r : Core.Rec) (sh : Core.Shell) (b : Bool) (x : Int) :
+    prog (.supervisor .p5 (rcL l r sh b x)) =
+      if l.live then
+        if b then
+          if 0 ≤ x then some (.put (.Rec ⟨Core.RESTART, x, -1⟩) (.supervisor .p6 (rcL l r sh b x)))
+          else some (.next (.supervisor .p6 (rcL l r sh b x)))
+        else some (.next (.supervisor .p1 (rcL l r sh b x)))
+      else some (.next (.supervisor .p3 (rcL l r sh b x))) := by
+  cases hl : l.live <;> cases b <;> simp [prog, supervisor_at, rcL, hl, Core.RESTART] <;>
+    by_cases hx : 0 ≤ x <;> simp [hx] <;> omega
+
+/-- `emit` of the received record, inlined. -/
+theorem recvEmit_ev (c : Calls) (σ : Store) (sh : Core.Shell) (hR : σ 204 = encShell sh) (hW : WF sh.s)
+    (r : Core.Rec) (b : Bool) (h217 : σ 217 = encRec r) (h249 : σ 249 = .bool b) :
+    ∃ σe, (∀ i, i ∉ [253, 255, 256, 257, 258, 259, 260, 261, 254] → i ≠ 251 → i ≠ 252 → σe i = σ i) ∧
+      ev c recvEmit σ = perform σe (rqPut 1 (encMsg (logged r b sh.s))) (fun σ => .ok (.v .unit, σ)) := by
+  let σ5 := GS.upd (GS.upd σ 251 (encRec r)) 252 (.bool b)
+  have h5 : σ5 204 = encShell sh := by simp [σ5, GS.upd, hR]
+  obtain ⟨σe, hfe, hee⟩ := emit_blk c 253 254 255 256 257 258 259 260 261 (.var 251) (.var 252) σ5 sh
+    (encRec r) (.bool b) (by decide) (by decide) h5 hW (by simp [ev, ret1, GS.upd, σ5]) (by simp [ev, ret1, GS.upd, σ5])
+  refine ⟨σe, fun i h1 h2 h3 => by rw [hfe i h1]; simp [σ5, GS.upd, h2, h3], ?_⟩
+  have hd : seqS c [.decl [251] (.var 217), .decl [252] (.var 249)] σ
+      (fun σ => seqS c (emitE 0 0 253 254 (.var 251) (.var 252) 255 256 257 258 259 260 261) σ (ev c (.lit .unit))) =
+      seqS c (emitE 0 0 253 254 (.var 251) (.var 252) 255 256 257 258 259 260 261) σ5 (ev c (.lit .unit)) := by
+    simp [seqS, ev, seqV, ret1, need, bindAll, h217, σ5, su_ne _ _ (show (249 : Nat) ≠ 251 by decide), h249]
+  rw [recvEmit, ev_inl, ev_blk, seqS_append, hd, ← ev_blk, hee, inl_perform]
+  simp [encMsg, logged]
+
+theorem seqS_one (c : Calls) (s : E) (σ : Store) (k : Store → Res) :
+    seqS c [s] σ k = seqV (ev c s σ) (fun _ σ => k σ) := rfl
+
+theorem obs_halt (σ : Store) {l : List V} (h : σ LOG = .arr l) : obsR (.ok (.halt, σ)) = some (l, .halt) := by
+  simp [obsR, h, asArr]
+
+/-- `if r >= 0 { q0.put(Rec{RESTART, r, -1}) }`. -/
+theorem restart_ev (c : Calls) (σ : Store) (x : Int) (h : σ 250 = .int x) :
+    ev c restartS σ = if 0 ≤ x then
+      perform σ (rqPut (Msg.Rec ⟨Core.RESTART, x, -1⟩).q (encMsg (.Rec ⟨Core.RESTART, x, -1⟩))) (fun σ => .ok (.v .unit, σ))
+    else .ok (.v .unit, σ) := by
+  by_cases hx : 0 ≤ x
+  · simp [restartS, ev, h, hx, seqS, seqV, seqL, effect, need, asBool, ret1, deref, bop, Msg.q, encMsg, encRec, Core.RESTART]
+    simp only [perform]; cases σ BUDGET <;> simp; rename_i b; by_cases hb : 0 < b <;> simp [hb]
+  · simp [restartS, ev, h, hx, seqV, need, asBool, ret1, deref, bop]
+
+/-- The outer loop simulates the machine from `p3`: induction on the budget. -/
+theorem outer (n F : Nat) : ∀ b k l O pre σ, b < k → b < F → SR l O b F pre σ →
+    Sim (Lo (calls CoreOpt.prog (n + 2)) k σ) pre (.supervisor .p3 l) O b := by
+  intro b
+  induction b using Nat.strongRecOn with
+  | ind b IH =>
+  intro k l O pre σ hk hF H
+  obtain ⟨k, rfl⟩ : ∃ k', k = k' + 1 := ⟨k - 1, by omega⟩
+  unfold Lo
+  rw [loopF_b3, b3_eq, ev_blk]
+  simp only [seqS]
+  rw [ev_ite]
+  obtain ⟨σf, hc, hf⟩ := cond_ev (calls CoreOpt.prog (n + 2)) σ l H.live H.sh
+  rw [hc, seqV_ok]
+  simp only [need, asBool]
+  have F1 : ∀ i, i ≠ 214 → i ≠ 215 → i ≠ 216 → σf i = σ i := hf
+  cases hfin : (l.live && (decide (allDone (abs l.sh.s)) && decide (l.sh.pending = 0)))
+  · simp only [Bool.not_false, ite_true]
+    obtain ⟨kk, hm3, hkk⟩ := m_p3_get l hfin
+    have f1 : σf ORC = .arr (O.map encRec) := by rw [F1 _ (by decide) (by decide) (by decide)]; exact H.orc
+    have f2 : σf BUDGET = .int b := by rw [F1 _ (by decide) (by decide) (by decide)]; exact H.bud
+    have f3 : σf LOG = .arr pre := by rw [F1 _ (by decide) (by decide) (by decide)]; exact H.log
+    rw [bodyE, ev_blk]
+    have halt : (b = 0 ∨ O = []) →
+        Sim (seqV (contL (calls CoreOpt.prog (n + 2)) k (seqS (calls CoreOpt.prog (n + 2))
+          [.decl [217] (.eff (.qget 0) []), stopS, probeS, recvS, recvEmit] σf (ev (calls CoreOpt.prog (n + 2)) tailE)))
+          (fun _ σ => Kend (calls CoreOpt.prog (n + 2)) σ)) pre (.supervisor .p3 l) O b := by
+      intro h0
+      rw [seqS_o (qget_halt _ σf O b f1 f2 h0) (by simp)]
+      exact sim_get0 hm3 h0 (by simp [contL, seqV, obs_halt _ (logs_log _ _ f3)])
+    cases O with
+    | nil => exact halt (Or.inr rfl)
+    | cons r O =>
+    cases b with
+    | zero => exact halt (Or.inl rfl)
+    | succ b =>
+    rw [seqS_v (qget_ev _ σf r O b f1 f2)]
+    -- the record received
+    have hQ : ∀ i, i ≠ 217 → i ≠ ORC → i ≠ BUDGET → i ≠ LOG →
+        GS.upd (GS.upd (GS.upd (logs σf (rqGet 0)) BUDGET (.int b)) ORC (.arr (O.map encRec))) 217 (encRec r) i = σf i := by
+      intro i a1 a2 a3 a4; rw [su_ne _ _ a1, su_ne _ _ a2, su_ne _ _ a3, logs_ne _ _ a4]
+    have q4 : GS.upd (GS.upd (GS.upd (logs σf (rqGet 0)) BUDGET (.int b)) ORC (.arr (O.map encRec))) 217 (encRec r) LOG
+        = .arr (pre ++ [rqGet 0]) := by
+      rw [su_ne _ _ (by decide), su_ne _ _ (by decide), su_ne _ _ (by decide), logs_log _ _ f3]
+    generalize hσq : GS.upd (GS.upd (GS.upd (logs σf (rqGet 0)) BUDGET (.int b)) ORC (.arr (O.map encRec))) 217
+      (encRec r) = σq at hQ q4 ⊢
+    have q1 : σq 217 = encRec r := by rw [← hσq]; exact su_eq _ _ _
+    have q2 : σq ORC = .arr (O.map encRec) := by rw [← hσq, su_ne _ _ (by decide), su_eq]
+    have q3 : σq BUDGET = .int b := by rw [← hσq, su_ne _ _ (by decide), su_ne _ _ (by decide), su_eq]
+    have qK : ∀ i, (Kp i ∨ i = 204) → σq i = σ i := by
+      intro i hi
+      have : i ≠ 217 ∧ i ≠ ORC ∧ i ≠ BUDGET ∧ i ≠ LOG ∧ i ≠ 214 ∧ i ≠ 215 ∧ i ≠ 216 := by
+        simp only [Kp, ORC, BUDGET, LOG, FUEL] at hi ⊢; omega
+      rw [hQ i this.1 this.2.1 this.2.2.1 this.2.2.2.1, F1 i this.2.2.2.2.1 this.2.2.2.2.2.1 this.2.2.2.2.2.2]
+    have qsh : σq 204 = encShell l.sh := by rw [qK 204 (Or.inr rfl)]; exact H.sh
+    refine sim_get hm3 (hkk r) ?_
+    by_cases h6 : r.kind = 6
+    · have hs : ev (calls CoreOpt.prog (n + 2)) stopS σq = .ok (.brk, σq) := by
+        rw [stop_ev _ σq r q1]; simp [h6]
+      rw [seqS_o hs (by simp)]
+      refine sim_next (m_p4_stop l r h6) ?_
+      simp only [contL, seqV, ret1]
+      exact end_sim n _ O b _ σq qsh H.si.wf q3 q4
+    · have hs : ev (calls CoreOpt.prog (n + 2)) stopS σq = .ok (.v .unit, σq) := by
+        rw [stop_ev _ σq r q1]; simp [h6]
+      have hk8 : r.kind < 8 := H.kinds r (by simp)
+      rw [seqS_v hs, seqS_v (probe_ev _ σq r q1 hk8)]
+      have hB : r.kind = Core.CRASH → l.sh.s.crashes < 2147483647 := by
+        intro hc; have := H.crash; simp [ncr, List.countP_cons, hc] at this; omega
+      obtain ⟨b', g', att, -, -, -, -, -, hrv⟩ := receive_spec l.sh H.si.wf H.si.inv H.si.len H.si.sb r hk8 hB
+      generalize hrr : (b', if b' && decide (r.kind = Core.CRASH) then r.w else -1) = bx at hrv
+      obtain ⟨bv, x⟩ := bx
+      generalize hsh : ({ s := g', attempts := att, pending := _ } : Core.Shell) = sh' at hrv
+      obtain ⟨hS', hcr⟩ := recv_si H.si r hk8 hB hrv
+      obtain ⟨σr, hev, hR, hfr⟩ := recv_ev n l.sh r σq qsh q1 H.si.wf H.si.inv H.si.sb H.si.len hk8 hB hrv
+      rw [seqS_v hev]
+      have RK : ∀ i, (Kp i ∨ i = ORC ∨ i = BUDGET ∨ i = LOG ∨ i = 217) →
+          GS.upd (GS.upd σr 249 (.bool bv)) 250 (.int x) i = σq i := by
+        intro i hi
+        have : i ≠ 250 ∧ i ≠ 249 ∧ i ≠ 204 ∧ (i < 56 ∨ 112 < i) := by
+          simp only [Kp, ORC, BUDGET, LOG, FUEL] at hi ⊢; omega
+        rw [su_ne _ _ this.1, su_ne _ _ this.2.1, hfr i this.2.2.1 this.2.2.2]
+      obtain ⟨σe, hfe, hre⟩ := recvEmit_ev (calls CoreOpt.prog (n + 2)) (GS.upd (GS.upd σr 249 (.bool bv)) 250 (.int x))
+        sh' (by rw [su_ne _ _ (by decide), su_ne _ _ (by decide)]; exact hR) hS'.wf r bv
+        (by rw [RK 217 (by simp)]; exact q1) (by rw [su_ne _ _ (by decide), su_eq])
+      have EK : ∀ i, (Kp i ∨ i = ORC ∨ i = BUDGET ∨ i = LOG ∨ i = 217) → σe i = σq i := by
+        intro i hi
+        have : i ∉ [253, 255, 256, 257, 258, 259, 260, 261, 254] ∧ i ≠ 251 ∧ i ≠ 252 := by
+          simp only [Kp, ORC, BUDGET, LOG, FUEL] at hi; simp; omega
+        rw [hfe i this.1 this.2.1 this.2.2, RK i hi]
+      have e204 : σe 204 = encShell sh' := by
+        rw [hfe 204 (by decide) (by decide) (by decide), su_ne _ _ (by decide), su_ne _ _ (by decide)]; exact hR
+      have e249 : σe 249 = .bool bv := by rw [hfe 249 (by decide) (by decide) (by decide), su_ne _ _ (by decide), su_eq]
+      have e250 : σe 250 = .int x := by rw [hfe 250 (by decide) (by decide) (by decide), su_eq]
+      have eL : σe LOG = .arr (pre ++ [rqGet 0]) := by rw [EK LOG (by simp)]; exact q4
+      have eB : σe BUDGET = .int b := by rw [EK BUDGET (by simp)]; exact q3
+      have hW' := hS'.wf
+      have hm4 := m_p4_recv l r h6 hk8 hW' hrv
+      have rq1 : rqPut 1 (encMsg (logged r bv sh'.s)) = rqPut (Msg.Logged (rcM r bv sh')).q
+          (encMsg (.Logged (rcM r bv sh'))) := by simp [logged, rcM, Msg.q]
+      rw [seqS_one, hre, seqV_perform]
+      cases b with
+      | zero =>
+        rw [perform_h _ _ _ eB]
+        refine sim_put0 hm4 ?_
+        simp only [contL, seqV]; rw [obs_halt _ (logs_log _ _ eL), rq1]
+      | succ b =>
+        rw [perform_v _ _ _ _ eB]
+        refine sim_put hm4 ?_
+        rw [← rq1]
+        simp only [seqV_ok, seqS]
+        have mkSR : ∀ τ bb pre', τ 202 = σ 202 → τ 203 = σ 203 → τ 204 = encShell sh' → τ ORC = .arr (O.map encRec) →
+            τ BUDGET = .int bb → τ FUEL = σ FUEL → τ LOG = .arr pre' → SR (rcL l r sh' bv x) O bb F pre' τ := by
+          intro τ bb pre' a1 a2 a3 a4 a5 a6 a7
+          refine ⟨by rw [a1]; simpa [rcL] using H.live, by rw [a2]; simpa [rcL] using H.pm, by simpa [rcL] using a3,
+            a4, a5, by rw [a6]; exact H.fuel, a7, by simpa [rcL] using hS', fun r' h => H.kinds r' (by simp [h]), ?_⟩
+          have := H.crash; simp only [rcL]
+          by_cases hc : r.kind = Core.CRASH <;> simp [ncr, List.countP_cons, hc] at this hcr ⊢ <;> unfold ncr at * <;> omega
+        have S1 : ∀ i, i ≠ LOG → i ≠ BUDGET → GS.upd (logs σe (rqPut 1 (encMsg (logged r bv sh'.s)))) BUDGET (.int b) i = σe i :=
+          fun i h1 h2 => pl_ne _ _ _ h1 h2
+        have s1L := pl_log σe (rqPut 1 (encMsg (logged r bv sh'.s))) (.int b) eL
+        generalize hs1 : GS.upd (logs σe (rqPut 1 (encMsg (logged r bv sh'.s)))) BUDGET (.int b) = σ1 at S1 s1L ⊢
+        have s1B : σ1 BUDGET = .int b := by rw [← hs1]; exact su_eq _ _ _
+        have sE : ∀ i, (Kp i ∨ i = ORC ∨ i = 204 ∨ i = 249 ∨ i = 250) → σ1 i = σe i := by
+          intro i hi; apply S1 <;> (simp only [Kp, ORC, BUDGET, LOG, FUEL] at hi ⊢; omega)
+        have sK : ∀ i, Kp i → σ1 i = σ i := by
+          intro i hi; rw [sE i (Or.inl hi), EK i (Or.inl hi), qK i (Or.inl hi)]
+        have s1O : σ1 ORC = .arr (O.map encRec) := by rw [sE ORC (by simp), EK ORC (by simp)]; exact q2
+        have s204 : σ1 204 = encShell sh' := by rw [sE 204 (by simp)]; exact e204
+        have s249 : σ1 249 = .bool bv := by rw [sE 249 (by simp)]; exact e249
+        have s250 : σ1 250 = .int x := by rw [sE 250 (by simp)]; exact e250
+        have s202 : σ1 202 = .bool l.live := by rw [sK 202 (by simp [Kp])]; exact H.live
+        have hm5 := m_p5 l r sh' bv x
+        rw [tailE, ev_ite]
+        simp only [ev, s202, seqV_ok, need, asBool]
+        have s1F : σ1 FUEL = .int F := by rw [sK FUEL (by simp [Kp])]; exact H.fuel
+        have SR1 := mkSR σ1 b _ (sK 202 (by simp [Kp])) (sK 203 (by simp [Kp])) s204 s1O s1B (sK FUEL (by simp [Kp])) s1L
+        cases hlv : l.live
+        · simp only [hlv, Bool.false_eq_true, ite_false] at hm5
+          simp only [ret1, seqV_ok, Bool.false_eq_true, ite_false, seqS, seqV, ev, contL]
+          exact sim_next hm5 (IH b (by omega) k _ O _ σ1 (by omega) (by omega) SR1)
+        simp only [hlv, ite_true] at hm5
+        cases bv
+        · simp only [Bool.false_eq_true, ite_false] at hm5
+          simp only [ret1, seqV_ok, ite_true, Bool.false_eq_true, ite_false, seqS, seqV, ev, contL, s249]
+          exact sim_next hm5 (end_sim n _ O b _ σ1 (by simpa [rcL] using s204) (by simpa [rcL] using hS'.wf) s1B s1L)
+        simp only [ite_true] at hm5
+        simp only [ret1, seqV_ok, ite_true, seqS, s249, need, asBool]
+        rw [restart_ev _ σ1 x s250]
+        have hI : ∀ bm, bm ≤ b → bm < k → ∀ τ (bi : Nat) pre', bi ≤ bm → SR (rcL l r sh' true x) O bi F pre' τ →
+            Sim (seqV (contL (calls CoreOpt.prog (n + 2)) k (loopF (ev (calls CoreOpt.prog (n + 2)) CoreOpt.sp7_b12) F τ))
+              (fun _ σ => Kend (calls CoreOpt.prog (n + 2)) σ)) pre' (.supervisor .p6 (rcL l r sh' true x)) O bi := by
+          intro bm hbm hbk τ bi pre' hbi HS
+          exact inner n F k bm (fun b0 hb0 l' O' pre'' σ' H' => IH b0 (by omega) k l' O' pre'' σ' (by omega) (by omega) H')
+            F bi _ O pre' τ hbi (by omega) HS
+        by_cases hx : 0 ≤ x
+        · simp only [hx, ite_true] at hm5 ⊢
+          cases b with
+          | zero =>
+            rw [perform_h _ _ _ s1B]
+            refine sim_put0 hm5 ?_
+            simp only [seqV, contL]; exact obs_halt _ (logs_log _ _ s1L)
+          | succ b2 =>
+            rw [perform_v _ _ _ _ s1B]
+            refine sim_put hm5 ?_
+            simp only [seqV_ok]
+            have t2L := pl_log σ1 (rqPut (Msg.Rec ⟨Core.RESTART, x, -1⟩).q (encMsg (.Rec ⟨Core.RESTART, x, -1⟩))) (.int b2) s1L
+            have t2 : ∀ i, i ≠ LOG → i ≠ BUDGET → GS.upd (logs σ1 (rqPut (Msg.Rec ⟨Core.RESTART, x, -1⟩).q
+                (encMsg (.Rec ⟨Core.RESTART, x, -1⟩)))) BUDGET (.int b2) i = σ1 i := fun i h1 h2 => pl_ne _ _ _ h1 h2
+            rw [t2 FUEL (by decide) (by decide), s1F]
+            simp only [asInt, Int.toNat_natCast]
+            refine hI b2 (by omega) (by omega) _ b2 _ (Nat.le_refl _) ?_
+            exact mkSR _ b2 _ (by rw [t2 _ (by decide) (by decide)]; exact sK 202 (by simp [Kp]))
+              (by rw [t2 _ (by decide) (by decide)]; exact sK 203 (by simp [Kp]))
+              (by rw [t2 _ (by decide) (by decide)]; exact s204) (by rw [t2 _ (by decide) (by decide)]; exact s1O)
+              (su_eq _ _ _) (by rw [t2 _ (by decide) (by decide)]; exact sK FUEL (by simp [Kp])) t2L
+        · simp only [hx, ite_false] at hm5 ⊢
+          simp only [seqV_ok, s1F, asInt, Int.toNat_natCast]
+          exact sim_next hm5 (hI b (Nat.le_refl _) (by omega) σ1 b _ (Nat.le_refl _) SR1)
+  · simp only [Bool.not_true, Bool.false_eq_true, ite_false]
+    refine sim_next (m_p3_fin l hfin) ?_
+    simp only [ev, seqS, contL, seqV, ret1]
+    exact end_sim n l O b pre σf (by rw [F1 _ (by decide) (by decide) (by decide)]; exact H.sh) H.si.wf
+      (by rw [F1 _ (by decide) (by decide) (by decide)]; exact H.bud)
+      (by rw [F1 _ (by decide) (by decide) (by decide)]; exact H.log)
+
 end OptSup
