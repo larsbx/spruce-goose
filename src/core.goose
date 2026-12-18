@@ -167,3 +167,46 @@ fn alpha(s: Sup&, out: i32[..K_MAX]&) {
     for x in s.slot { out.push(slot_code(x)); }
     for x in s.job { out.push(job_code(x)); }
 }
+
+// ---- the shell's decisions ----------------------------------------------------
+// Everything the live supervisor decides, as functions of its state; the
+// thread in shell.goose only receives, logs, sends and spawns as told.
+
+struct Shell {
+    s: Sup,
+    attempts: i32[..MAXJ],             // attempts[j]: crashes of job j so far
+    pending: i32,                      // RESTART self-messages in flight
+}
+
+fn shell_new(nw: i64, nj: i64) -> Shell {
+    var sh = Shell { s: sup_new(nw, nj), attempts: [], pending: 0 };
+    for j in nj { sh.attempts.push(0); }
+    sh
+}
+
+// The live supervisor stops once every job is done and no restart is in flight.
+fn finished(sh: Shell&) -> bool { all_done(sh.s) && sh.pending == 0 }
+
+// Commit a received event: whether the model accepts it, and the worker to
+// restart (by self-message) or -1.
+fn receive(sh: Shell&, r: Rec) -> bool, i32 {
+    let lost = if r.kind == CRASH && r.w >= 0 && r.w < sh.s.slot.len { held(sh.s.slot[r.w]) } else { -1 };
+    let ok = step(sh.s, r);
+    guard ok else { return false, -1; }
+    if r.kind == CRASH {
+        sh.attempts[lost]++;
+        sh.pending++;
+        return true, r.w;
+    }
+    if r.kind == RESTART { sh.pending--; }
+    return true, -1;
+}
+
+// Commit the next Take the model enables: worker, job and attempt, or -1s.
+fn dispatch(sh: Shell&) -> i32, i32, i32 {
+    let w, j = next_take(sh.s);
+    guard w >= 0 else { return -1, -1, -1; }
+    let ok = step(sh.s, Rec { kind: TAKE, w: w, job: j });
+    assert(ok);
+    return w, j, sh.attempts[j];
+}

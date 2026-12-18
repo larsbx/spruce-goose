@@ -45,51 +45,35 @@ fn emit(r: Rec, ok: bool, s: Sup&) {
     qput(m);
 }
 
-// Commit r and log it; false if the model refuses it.
-fn commit(s: Sup&, r: Rec) -> bool {
-    let ok = step(s, r);
-    emit(r, ok, s);
-    ok
-}
-
 thread_fn supervisor(nw: i64, nj: i64, live: bool, pm: i64) {
-    var s = sup_new(nw, nj);
-    var attempts: i32[..MAXJ] = [];
-    for j in nj { attempts.push(0); }
-    var restarts_pending = 0;
-    emit(Rec { kind: INIT, w: -1, job: -1 }, true, s);
+    var sh = shell_new(nw, nj);
+    emit(Rec { kind: INIT, w: -1, job: -1 }, true, sh.s);
     loop {
-        guard !(live && all_done(s) && restarts_pending == 0) else { break; }
+        guard !(live && finished(sh)) else { break; }
         let r = qget<Rec>();
         if r.kind == STOP { break; }
         if r.kind >= PROBE {
-            var t = s;                                         // Sup is a flat value: a copy
-            emit(r, step(t, Rec { kind: r.kind - PROBE, w: r.w, job: r.job }), s);
+            var t = sh.s;                                      // Sup is a flat value: a copy
+            emit(r, step(t, Rec { kind: r.kind - PROBE, w: r.w, job: r.job }), sh.s);
             continue;
         }
-        let lost = if r.kind == CRASH && has_w(s, r.w) { held(s.slot[r.w]) } else { -1 };
-        let ok = commit(s, r);
+        let ok, restart = receive(sh, r);
+        emit(r, ok, sh.s);
         guard live else { continue; }
         // Live, a refused event means the shell broke the protocol the model
         // describes: stop now and hand over the trace that shows it.
         guard ok else { break; }
-        if r.kind == CRASH {
-            attempts[lost]++;
-            restarts_pending++;
-            qput(Rec { kind: RESTART, w: r.w, job: -1 });     // restart via self-message
-        }
-        if r.kind == RESTART { restarts_pending--; }
+        if restart >= 0 { qput(Rec { kind: RESTART, w: restart, job: -1 }); }
         // Dispatch: Take is the supervisor's own decision, committed before
         // the spawn that acts on it.
         loop {
-            let w, j = next_take(s);
+            let w, j, a = dispatch(sh);
             guard w >= 0 else { break; }
-            let take = Rec { kind: TAKE, w: w, job: j };
-            guard commit(s, take) else { abort("next_take proposed a disabled Take"); }
-            thread_spawn(monitor, w, j, attempts[j], pm);
+            emit(Rec { kind: TAKE, w: w, job: j }, true, sh.s);
+            thread_spawn(monitor, w, j, a, pm);
         }
     }
-    emit(Rec { kind: END, w: -1, job: -1 }, true, s);
+    emit(Rec { kind: END, w: -1, job: -1 }, true, sh.s);
 }
 
 // Drain Logged messages until END into the trace arrays. Returns the number

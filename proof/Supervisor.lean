@@ -6,3 +6,4 @@ import Supervisor.Refinement
 import Supervisor.Wire
 import Supervisor.CoreRefines
 import Supervisor.CoreDriver
+import Supervisor.Shell

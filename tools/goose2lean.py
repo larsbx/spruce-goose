@@ -11,7 +11,8 @@ named declarations are translated; the rest of the dump (std) is skipped.
 Semantics (the translator's, stated once; the runtime is proof/Supervisor/GooseRt.lean):
   a function with a by-reference parameter `x: T&` is a computation in
   `StateT T Option` (the reference is the state; a call passes it through, so
-  the argument must be that same reference); any other function is in `Option`.
+  the argument must be that same reference, or one of its fields, which the
+  call runs on and writes back); any other function is in `Option`.
   `none` is an abort: a failed assert, an index out of bounds.
   integers -> Int (overflow is not modelled); bool -> Bool; T[..N] -> List T
   (the capacity N is not modelled); a[i] -> idx, a[i] = v -> setAt (both abort
@@ -500,11 +501,13 @@ class Tr:
         if k == "call":
             d = self.callee(e, cx["env"])
             ref = self.ref_of(d)
-            ss, args = [], []
+            ss, args, sub = [], [], None
             for (p, _), a in zip(d[2], e[2]):
                 if p == ref:
-                    if a != ("name", cx["ref"]):
-                        raise Refused(f"{d[1]}: the reference argument must be the caller's own reference")
+                    if a[0] == "field" and a[1] == ("name", cx["ref"]) and cx["ref"]:
+                        sub = a[2]
+                    elif a != ("name", cx["ref"]):
+                        raise Refused(f"{d[1]}: the reference argument must be the caller's own reference or one of its fields")
                     continue
                 s, t = self.ex(a, cx)
                 ss += s
@@ -516,6 +519,12 @@ class Tr:
             if d[1] in self.overloaded and not (isinstance(t0, tuple) and t0[0] == "variant"):
                 name = d[1]
             v = self.fresh()
+            if sub:
+                # a field of the caller's reference as the callee's: run there, write it back
+                cur, st = self.fresh(), self.fresh()
+                return ss + [f"let {cur} ← get",
+                             f"let ({v}, {st}) ← StateT.lift (({' '.join([name] + args)}).run {cur}.{sub})",
+                             f"set ({{ {cur} with {sub} := {st} }} : {self.ty(cx['ref_ty'])})"], v
             return ss + [f"let {v} ← {' '.join([name] + args)}"], v
         if k in ("if", "match"):
             v = self.fresh()

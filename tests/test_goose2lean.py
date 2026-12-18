@@ -23,6 +23,17 @@ class Translate(unittest.TestCase):
         self.assertIn("def bump : StateT S Option Bool := do", out)
         self.assertIn("set ({ s with n := (s.n + (1 : Int)) } : S)", out)
 
+    def test_field_of_the_reference_is_a_callee_state(self):
+        out = tr("struct W { s: S, k: i32, } fn bump(s: S&) -> bool { s.n++; true } "
+                 "fn g(w: W&) -> bool { bump(w.s) }", "W", "bump", "g")
+        self.assertIn("def g : StateT W Option Bool := do", out)
+        self.assertIn("StateT.lift ((bump).run t2.s)", out)
+        self.assertIn("set ({ t2 with s := t3 } : W)", out)
+
+    def test_a_field_of_a_local_is_not_a_callee_state(self):
+        with self.assertRaises(G.Refused):
+            tr("fn bump(s: S&) -> bool { s.n++; true } fn g(s: S&) -> bool { var t = s; bump(t.a) }", "bump", "g")
+
     def test_index_and_update_go_through_the_runtime(self):
         out = tr("fn f(s: S&, i: i32) -> i32 { s.a[i] = 1; s.a[i] }", "f")
         self.assertIn("← setAt s.a i (1 : Int)", out)

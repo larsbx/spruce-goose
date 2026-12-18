@@ -451,7 +451,9 @@ THEOREMS = ("reachable_inv", "progress", "stuck_without_workers",
             "reach_iff", "quint_inv",
             "CoreRefines.core_refines", "CoreRefines.core_inv", "CoreRefines.core_never_aborts",
             "CoreRefines.core_step", "CoreRefines.core_alpha", "CoreRefines.next_take_accepted",
-            "CoreRefines.next_take_eager", "CoreRefines.all_done_iff")
+            "CoreRefines.next_take_eager", "CoreRefines.all_done_iff",
+            "Live.shell_safe", "Live.shell_refines", "Live.shell_progress", "Live.shell_settled",
+            "Live.shell_terminates", "Live.shell_infinite_runs_crash")
 STANDARD_AXIOMS = {"propext", "Classical.choice", "Quot.sound"}
 
 
@@ -460,9 +462,10 @@ QUINT_LEAN = ROOT / "proof" / "Supervisor" / "Quint.lean"
 GOOSE2LEAN = ROOT / "tools" / "goose2lean.py"
 CORE_LEAN = ROOT / "proof" / "Supervisor" / "Core.lean"
 # The core's declarations the proof is about, in source order.
-CORE_DECLS = ("MAXW", "MAXJ", "SUBMIT", "TAKE", "COMPLETE", "CRASH", "RESTART", "Rec", "Slot", "JobSt",
+CORE_DECLS = ("MAXW", "MAXJ", "SUBMIT", "TAKE", "COMPLETE", "CRASH", "RESTART", "STOP", "Rec", "Slot", "JobSt",
               "Sup", "Ev", "held", "is_idle", "is_down", "has_w", "has_j", "next_take", "all_done",
-              "apply", "decode", "step", "check", "slot_code", "job_code", "alpha", "sup_new")
+              "apply", "decode", "step", "check", "slot_code", "job_code", "alpha", "sup_new",
+              "Shell", "shell_new", "finished", "receive", "dispatch")
 
 
 def goose_translate(core: Path, translator: Path = GOOSE2LEAN) -> tuple[str | None, str]:
@@ -615,7 +618,7 @@ REFINEMENT_MUTANTS = (
 
 
 # Code mutants: a change to the Goose core, or to its translator, must break the
-# code-to-model proof (CoreRefines.lean) once the core is re-translated.
+# code-to-model proofs (CoreRefines, CoreDriver or Shell.lean) once the core is re-translated.
 CORE_MUTANTS = (
     ("core-crash-forgets-job", "src/core.goose",
      "    s.slot[e.w] = Slot.Down;\n    s.job[j] = JobSt.Ready;\n", "    s.slot[e.w] = Slot.Down;\n"),
@@ -627,6 +630,11 @@ CORE_MUTANTS = (
      "if is_idle(s.slot[i]) { w = i as i32; break; }", "if !is_down(s.slot[i]) { w = i as i32; break; }"),
     ("core-alpha-counters-swapped", "src/core.goose",
      "    out.push(s.crashes);\n    out.push(s.restarts);\n", "    out.push(s.restarts);\n    out.push(s.crashes);\n"),
+    # the shell's decisions: each breaks Shell.lean
+    ("shell-crash-not-restarted", "src/core.goose", "        return true, r.w;\n", "        return true, -1;\n"),
+    ("shell-pending-not-counted", "src/core.goose", "        sh.pending++;\n", ""),
+    ("shell-finished-ignores-restarts", "src/core.goose",
+     "all_done(sh.s) && sh.pending == 0", "all_done(sh.s)"),
 )
 
 
@@ -648,7 +656,7 @@ def core_caught(name: str, file: str, old: str, new: str, work: Path) -> bool:
         return False
     (root / "proof" / "Supervisor" / "Core.lean").write_text(lean)
     code, log = run(["lake", "build"], timeout=900, cwd=root / "proof")
-    return code != 0 and ("Supervisor/CoreRefines.lean" in log or "Supervisor/CoreDriver.lean" in log)
+    return code != 0 and any(f"Supervisor/{m}.lean" in log for m in ("CoreRefines", "CoreDriver", "Shell"))
 
 
 def refinement_caught(name: str, file: str, old: str, new: str, work: Path) -> bool:
@@ -676,13 +684,13 @@ def refinement_caught(name: str, file: str, old: str, new: str, work: Path) -> b
 # replacement in shell.goose, live configs). Caught only where the run ends,
 # the safety replay passes, and the live replay fails: a hang does not count.
 FAIR_MUTANTS = (
-    ("dispatch-deferred-after-complete", "guard w >= 0 else { break; }",
-     "guard w >= 0 && !(r.kind == COMPLETE && held(s.slot[(w + 1) % s.slot.len]) >= 0) else { break; }",
+    ("dispatch-deferred-after-complete", "            let w, j, a = dispatch(sh);\n",
+     "            guard !(r.kind == COMPLETE && held(sh.s.slot[(r.w + 1) % sh.s.slot.len]) >= 0) else { break; }\n"
+     "            let w, j, a = dispatch(sh);\n",
      ("3:9:1", "4:12:3")),
     ("restart-never-sent",
-     "            restarts_pending++;\n"
-     "            qput(Rec { kind: RESTART, w: r.w, job: -1 });     // restart via self-message\n",
-     "", ("3:9:4", "4:12:4")),
+     "        if restart >= 0 { qput(Rec { kind: RESTART, w: restart, job: -1 }); }\n",
+     "        if restart >= 0 { sh.pending--; }\n", ("3:9:4", "4:12:4")),
 )
 
 

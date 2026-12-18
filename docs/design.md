@@ -14,8 +14,9 @@ main ──Rec(SUBMIT)──▶ supervisor ──spawn(w, job)──▶ monitor 
 ```
 
 * **Functional core and actor shell.** `src/core.goose` holds the pure step function
-  `step : Sup × Rec → Sup × bool` and the dispatch policy `next_take`. `src/shell.goose` runs the
-  effects: it spawns a monitor per `Take` and sends `RESTART` to itself.
+  `step : Sup × Rec → Sup × bool`, the dispatch policy `next_take`, and every decision of the
+  supervisor thread (`finished`, `receive`, `dispatch`). `src/shell.goose` only runs the effects:
+  it receives, logs, spawns a monitor per `Take` and sends `RESTART` to itself.
 * **One serialization point.** The supervisor is the only consumer of `Rec`. Its processing order
   is a total order of all events, and that order is the trace. Message-level interleaving is the
   only concurrency there is, because Goose threads share no memory.
@@ -255,11 +256,14 @@ structured `violation` status and a nonempty trace, rather than accepting any no
 | `goose2lean-eager-and` (translator: `&&` evaluates both sides) | re-translated, `CoreRefines.lean` fails: an unguarded index can abort |
 | `core-next-take-any-live-worker` (`next_take` picks a busy worker too) | re-translated, `CoreDriver.lean` fails (`next_take_spec`) |
 | `core-alpha-counters-swapped` (`alpha` emits restarts before crashes) | re-translated, `CoreDriver.lean` fails (`alpha_spec`) |
+| `shell-crash-not-restarted` (`receive` names no worker to restart) | re-translated, `Shell.lean` fails |
+| `shell-pending-not-counted` (`receive` does not count the pending restart) | re-translated, `Shell.lean` fails |
+| `shell-finished-ignores-restarts` (the loop guard ignores pending restarts) | re-translated, `Shell.lean` fails |
 | `outcome-from-wrong-worker` (shell) | live refusal: `Complete(0, j)` while worker 0 holds another job |
 | trace: state bit flipped, step dropped, probe answer flipped | Quint replay rejects each |
 | partial log: an outcome repeated, a crash after all work is done, an unknown worker | TLC finds no explaining behavior for any |
 | liveness (`make live`): each fairness condition dropped, none at all, model crash drops the job | TLC finds a violating behavior for each |
-| shell fairness: dispatch deferred after a Complete, RESTART never sent | live replay fails while the safety replay passes |
+| shell fairness: dispatch deferred after a Complete, RESTART never sent (the books closed without it) | live replay fails while the safety replay passes |
 | partial-log reduction: outcome logs of unconstrained, non-canonical model behaviors | each must be *accepted* |
 
 A mutant's anchor text must occur exactly once. Otherwise a refactor could silently turn a mutant
@@ -529,7 +533,7 @@ rather than the model; the byte equality with Goose is the part that tests the i
   elaborator:
   - `leanchecker` replays every module in Lean's kernel;
   - `nanoda`, an independent kernel written in Rust and shipped in the pinned toolchain, checks the
-    exported closure of the sixteen main theorems (3,236 declarations) with only the standard
+    exported closure of the twenty-two main theorems (3,712 declarations) with only the standard
     axioms permitted, so a `sorry` fails there as well. `lean4lean`, also shipped, cannot read
     this Lean version's `.olean` files, so it is not used;
 - the wire codec in `Wire.lean`, which is not proved; conformance exercises it.
@@ -598,8 +602,88 @@ theorem that is exactly when no take is enabled. The loop itself is the shell's,
 checked on live traces. `alpha` pushes `2 + W + J` values; that this fits `out`'s capacity
 (`K_MAX`) follows from `sup_new`'s bounds but is not part of the model.
 
-**Not covered:** the shell: threads, queues, probe copies, the dispatch loop and the monitors.
-They stay tested by MBT and trace validation, as does everything after the compiler's parse.
+## The shell, proved
+
+The supervisor thread in `src/shell.goose` only performs effects. What it decides is in
+`src/core.goose`, translated with the rest of the core:
+- `finished(sh)`: every job is done and no restart is pending (the loop guard);
+- `receive(sh, r)`: commit `r` with `step`; on an accepted CRASH, count the job's attempt and a
+  pending restart and name the worker to restart; on an accepted RESTART, uncount it;
+- `dispatch(sh)`: commit the Take that `next_take` proposes (an `assert` if refused), and return it
+  with the job's attempt number.
+
+The translator gained one construct for this: a call may pass a field of the caller's reference
+(`step(sh.s, r)`); the callee runs on that field, and the result is written back.
+
+`Shell.lean` first specifies the three decisions against the model (`finished_spec`,
+`receive_spec`, `dispatch_spec`). It then states the live system as a transition system. A
+configuration holds:
+- the supervisor's `Shell` and its program counter: `wait` at the loop head, `disp` in the
+  dispatch loop, `done`, `halted`, `aborted`;
+- the `Rec` queue, as a FIFO list;
+- the running monitors;
+- the committed log, and the number of crashes reported.
+
+`Step` has one constructor per atomic action of the supervisor or of a monitor, each naming the
+lines of `shell.goose` it stands for. That includes the actions that should never happen: a STOP,
+a probe, a refused event, a runtime abort. `Reach nw nj` starts where `main` does, with one
+SUBMIT per job queued.
+
+The invariant `Good` treats each message in flight and each running monitor as a token for
+something the model state owes, and the model state owes exactly the tokens in flight:
+- an unsubmitted job owes its SUBMIT;
+- a busy worker owes exactly one of its monitor, its COMPLETE or its CRASH;
+- a Down worker owes its RESTART;
+- nothing else is in flight.
+
+This is `tok`, which counts `keys` against `want`. Alongside it, `Good` records:
+- a COMPLETE in flight, and a running monitor, name the job their worker holds (`cm`, `mm`);
+- `pending = crashes − restarts`;
+- at the loop head no Take is enabled (`eager`);
+- the log replays in the model.
+
+From these, the head of the queue always names an enabled event, so `receive` never refuses.
+
+| Theorem | Statement, for every `nw`, `nj` and every reachable configuration `c` |
+|---|---|
+| `shell_safe` | `c.pc ≠ halted ∧ c.pc ≠ aborted`: the live supervisor never refuses an event, never receives a STOP or a probe, and no runtime check fires (`check`, the bounds checks, the `assert` in `dispatch`, the attempts index) |
+| `shell_refines` | `Replays (init W J) c.log (abs c.sh.s)`: the committed log, in order, is a run of the model that ends in the supervisor's state |
+| `shell_progress` | `c.pc ≠ done → ∃ c', Step c c'`: until it is done, the supervisor or some monitor can act |
+| `shell_settled` | at `done`: every job is done, the queue is empty, no monitor runs, every worker is idle, and nothing is pending |
+| `shell_terminates` | for every `B`, `Step` restricted to runs with at most `B` crashes is well-founded from `c` |
+| `shell_infinite_runs_crash` | every infinite run reports more than `B` crashes, for every `B` |
+
+Together: with finitely many crashes, every run of the live system ends, and ends settled with all
+work done. The proof needs no fairness assumption on the supervisor. Its steps are deterministic,
+and each one lowers a measure `μ` (weighted messages, monitors, ready jobs and the program
+counter); only a monitor's crash raises it. So the shell's fairness obligations, checked on
+traces since the shell-fairness work, are now proved for the step relation as well: eager
+dispatch is `eager`, and "settled at the end" is `shell_settled`.
+
+**Assumed about the environment**, not proved:
+- a running monitor eventually acts, because its worker terminates. `shell_progress` counts a
+  monitor's step as always enabled; a job that never ends still hangs its worker;
+- the `Rec` queue is a FIFO that loses and duplicates nothing, and `qput` is never refused (no
+  `qlimit` is set);
+- a monitor reports COMPLETE when its contained worker ended normally and CRASH when it aborted.
+  The step relation lets any monitor do either, which covers both;
+- `main` queues every SUBMIT before it spawns the supervisor.
+
+**Trusted, for this layer:** `Step` is written by hand from `shell.goose`, not translated. Its
+match with the supervisor thread is argued by the comment on each constructor and tested by trace
+validation on every live run, fairness checks included. The probe path runs only in driven (MBT)
+mode, so it is outside the live system and stays tested by MBT. Integer overflow is not modelled
+here either (`pending` and the attempts are `i32`).
+
+**Controls:** three mutants of the shell's decisions, each caught by `Shell.lean` once the core
+is re-translated:
+- a crash that names no worker to restart (`shell-crash-not-restarted`);
+- a restart that is not counted as pending (`shell-pending-not-counted`);
+- a loop guard that ignores pending restarts (`shell-finished-ignores-restarts`).
+
+The fairness mutants of the driver (`make controls`, above) still apply to `shell.goose` itself.
+They are caught by trace validation, not by the proof, because they change the driver and the
+step relation is its hand-written model.
 
 ## Next
 
@@ -624,5 +708,7 @@ stated semantics for the fragment. What remains is outside the model:
   15 seeds visit, fails `make proof`. Agreement with **Apalache and TLC**, which read the spec
   through its TLA+ translation, is not tested, only argued in the translator's header;
 - refinement from Goose to the model: proved for the whole functional core's source (`step`,
-  `check`, `alpha`, `next_take`, `all_done`), through the stated translator; the shell and the
-  compiled code stay tested (MBT, trace validation, and the Lean–Goose byte equality).
+  `check`, `alpha`, `next_take`, `all_done`, and the shell's decisions), through the stated
+  translator; and for the live system, through the hand-written step relation of the shell's
+  driver. The driver's match with that relation, and the compiled code, stay tested (MBT, trace
+  validation, and the Lean–Goose byte equality).

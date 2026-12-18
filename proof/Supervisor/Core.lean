@@ -21,6 +21,8 @@ def CRASH : Int := (3 : Int)
 
 def RESTART : Int := (4 : Int)
 
+def STOP : Int := (6 : Int)
+
 structure Rec where
   kind : Int
   w : Int
@@ -79,6 +81,12 @@ inductive Ev where
   | Complete (x : Ev_Complete)
   | Crash (x : Ev_Crash)
   | Restart (x : Ev_Restart)
+  deriving DecidableEq, Repr
+
+structure Shell where
+  s : Sup
+  attempts : List Int
+  pending : Int
   deriving DecidableEq, Repr
 
 def held (x : Slot) : Option Int := do
@@ -410,5 +418,82 @@ def sup_new (nw : Int) (nj : Int) : Option Sup := do
   for i in ((List.range nj.toNat).map Int.ofNat) do
     s := { s with job := (s.job ++ [JobSt.Unsubmitted]) }
   return s
+
+def shell_new (nw : Int) (nj : Int) : Option Shell := do
+  let t1 ← sup_new nw nj
+  let mut sh := ({ s := t1, attempts := [], pending := (0 : Int) } : Shell)
+  for j in ((List.range nj.toNat).map Int.ofNat) do
+    sh := { sh with attempts := (sh.attempts ++ [(0 : Int)]) }
+  pure sh
+
+def finished : StateT Shell Option Bool := do
+  let t2 ← get
+  let (t1, t3) ← StateT.lift ((all_done).run t2.s)
+  set ({ t2 with s := t3 } : Shell)
+  let t4 ← if t1 then do
+      let sh ← get
+      pure (decide (sh.pending = (0 : Int)))
+    else pure false
+  pure t4
+
+def receive (r : Rec) : StateT Shell Option (Bool × Int) := do
+  let t1 ← do
+    let t2 ← if ((decide (r.kind = CRASH)) && (decide (r.w ≥ (0 : Int)))) then do
+        let sh ← get
+        pure (decide (r.w < (sh.s.slot.length : Int)))
+      else pure false
+    if t2 then
+      do
+        let sh ← get
+        let t3 ← idx sh.s.slot r.w
+        let t4 ← held t3
+        pure t4
+    else
+      do
+        pure (-(1 : Int))
+  let lost := t1
+  let t6 ← get
+  let (t5, t7) ← StateT.lift ((step r).run t6.s)
+  set ({ t6 with s := t7 } : Shell)
+  let ok := t5
+  if ok then
+    do
+      if (decide (r.kind = CRASH)) then
+        do
+          let sh ← get
+          let t8 ← idx sh.attempts lost
+          let sh ← get
+          let t9 ← setAt sh.attempts lost (t8 + (1 : Int))
+          set ({ sh with attempts := t9 } : Shell)
+          let sh ← get
+          set ({ sh with pending := (sh.pending + (1 : Int)) } : Shell)
+          return (true, r.w)
+      if (decide (r.kind = RESTART)) then
+        do
+          let sh ← get
+          set ({ sh with pending := (sh.pending - (1 : Int)) } : Shell)
+      return (true, (-(1 : Int)))
+  else
+    do
+      return (false, (-(1 : Int)))
+
+def dispatch : StateT Shell Option (Int × Int × Int) := do
+  let t2 ← get
+  let (t1, t3) ← StateT.lift ((next_take).run t2.s)
+  set ({ t2 with s := t3 } : Shell)
+  let (w, j) := t1
+  if (decide (w ≥ (0 : Int))) then
+    do
+      let t5 ← get
+      let (t4, t6) ← StateT.lift ((step ({ kind := TAKE, w := w, job := j } : Rec)).run t5.s)
+      set ({ t5 with s := t6 } : Shell)
+      let ok := t4
+      unless ok do failure
+      let sh ← get
+      let t7 ← idx sh.attempts j
+      return (w, j, t7)
+  else
+    do
+      return ((-(1 : Int)), (-(1 : Int)), (-(1 : Int)))
 
 end Core
