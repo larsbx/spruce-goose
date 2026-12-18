@@ -118,6 +118,50 @@ theorem receive_spec (sh : Core.Shell) (hW : WF sh.s) (hI : Inv (abs sh.s))
     st [Core.receive, hc, h1]
     cases b <;> by_cases hr : r.kind = Core.RESTART <;> st [hr]
 
+/-- `receive` changes the attempts only on an accepted CRASH: the lost job's, by one. -/
+theorem receive_att (sh : Core.Shell) (hW : WF sh.s) (hI : Inv (abs sh.s))
+    (hA : sh.attempts.length = sh.s.job.length) (r : Core.Rec) (hk : r.kind < Wire.PROBE) {b : Bool} {x : Int}
+    {sh' : Core.Shell} (h : (Core.receive r).run sh = some ((b, x), sh')) :
+    (b = true ∧ r.kind = Core.CRASH ∧ ∃ j0 : Nat, 0 ≤ r.w ∧ (abs sh.s).slot r.w.toNat = .busy j0 ∧
+      j0 < sh.attempts.length ∧ sh'.attempts = sh.attempts.set j0 (sh.attempts.getD j0 0 + 1)) ∨
+    ((b = false ∨ r.kind ≠ Core.CRASH) ∧ sh'.attempts = sh.attempts) := by
+  obtain ⟨b1, g', h1, h2, hW', hI'⟩ := step_spec sh.s hW hI r hk
+  simp only [StateT.run] at h1
+  by_cases hc : r.kind = Core.CRASH
+  · cases b1
+    · have e : (Core.receive r).run sh = some ((false, -1), { sh with s := g' }) := by
+        by_cases hw0 : 0 ≤ r.w <;> by_cases hwl : r.w < sh.s.slot.length
+        · have hl : r.w.toNat < sh.s.slot.length := by omega
+          st [Core.receive, hc, h1, hw0, hwl, hl]
+        all_goals st [Core.receive, hc, h1, hw0, hwl]
+      rw [e] at h; obtain ⟨⟨rfl, -⟩, rfl⟩ := Prod.mk.inj (Option.some.inj h)
+      exact Or.inr ⟨Or.inl rfl, rfl⟩
+    · have h2' := h2; rw [hc] at h2'
+      obtain ⟨hl, hw0, hj0, hjl⟩ := crash_held hW hI h2'
+      have hwl : r.w < sh.s.slot.length := by omega
+      have hal : (heldI sh.s.slot[r.w.toNat]).toNat < sh.attempts.length := by omega
+      have hal' : heldI sh.s.slot[r.w.toNat] < sh.attempts.length := by omega
+      have e : (Core.receive r).run sh = some ((true, r.w), ⟨g', sh.attempts.set (heldI sh.s.slot[r.w.toNat]).toNat
+            (sh.attempts[(heldI sh.s.slot[r.w.toNat]).toNat] + 1), sh.pending + 1⟩) := by
+        st [Core.receive, hc, h1, hw0, hwl, hl, hj0, hal, hal', Core.RESTART, Core.CRASH]
+      rw [e] at h; obtain ⟨⟨rfl, -⟩, rfl⟩ := Prod.mk.inj (Option.some.inj h)
+      refine Or.inl ⟨rfl, hc, (heldI sh.s.slot[r.w.toNat]).toNat, hw0, ?_, hal, ?_⟩
+      · have hs : (abs sh.s).slot r.w.toNat = absSlot sh.s.slot[r.w.toNat] := by
+          simp [abs, List.getElem?_eq_getElem hl]
+        rw [hs]
+        cases hx : sh.s.slot[r.w.toNat] with
+        | Busy b0 => simp [absSlot, heldI]
+        | Idle => simp [hx, heldI] at hj0
+        | Down => simp [hx, heldI] at hj0
+      · simp [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hal]
+  · obtain ⟨b', g'', att, h1', -, -, -, -, hr⟩ := receive_spec sh hW hI hA r hk
+    have e : (Core.receive r).run sh =
+        some ((b1, -1), ⟨g', sh.attempts, sh.pending - (if b1 && decide (r.kind = Core.RESTART) then 1 else 0)⟩) := by
+      st [Core.receive, hc, h1]
+      cases b1 <;> by_cases hr : r.kind = Core.RESTART <;> st [hr]
+    rw [e] at h; obtain ⟨⟨-, -⟩, rfl⟩ := Prod.mk.inj (Option.some.inj h)
+    exact Or.inr ⟨Or.inr hc, rfl⟩
+
 theorem toEv_take {w j : Int} (hw : 0 ≤ w) (hj : 0 ≤ j) :
     Wire.toEv 1 w j = some (.take w.toNat j.toNat) := by
   simp [Wire.toEv, toNat?_of, hw, hj]
@@ -127,7 +171,7 @@ theorem dispatch_spec (sh : Core.Shell) (hW : WF sh.s) (hI : Inv (abs sh.s))
     (Core.dispatch.run sh = some ((-1, -1, -1), sh) ∧ ∀ w j, apply (.take w j) (abs sh.s) = none) ∨
     ∃ w j g', 0 ≤ w ∧ 0 ≤ j ∧ (Core.step ⟨Core.TAKE, w, j⟩).run sh.s = some (true, g') ∧
       Wire.step (abs sh.s) Core.TAKE w j = (abs g', true) ∧ WF g' ∧ Inv (abs g') ∧
-      ∃ a, Core.dispatch.run sh = some ((w, j, a), { sh with s := g' }) := by
+      ∃ a, sh.attempts[j.toNat]? = some a ∧ Core.dispatch.run sh = some ((w, j, a), { sh with s := g' }) := by
   have hn := next_take_spec sh.s
   simp only [StateT.run] at hn
   cases ht : nextTake sh.s with
@@ -147,7 +191,7 @@ theorem dispatch_spec (sh : Core.Shell) (hW : WF sh.s) (hI : Inv (abs sh.s))
         · rename_i hc; exact ready_in hI hc.2.2
         · simp at this
       have hjl : j < sh.attempts.length := by omega
-      refine ⟨w, j, g', hw, hj, h1, h2, hW', hI', sh.attempts[j.toNat]'(by omega), ?_⟩
+      refine ⟨w, j, g', hw, hj, h1, h2, hW', hI', sh.attempts[j.toNat]'(by omega), by simp [List.getElem?_eq_getElem (show j.toNat < sh.attempts.length by omega)], ?_⟩
       simp only [StateT.run] at h1
       st [Core.dispatch, hn, ht, hw, hj, h1, hjl]
     · left
@@ -158,6 +202,18 @@ theorem dispatch_spec (sh : Core.Shell) (hW : WF sh.s) (hI : Inv (abs sh.s))
         · obtain ⟨rfl, -⟩ := Prod.mk.inj ht; omega
         · exact (Prod.mk.inj ht).1.symm
       st [Core.dispatch, hn, ht, hw, hw1]
+
+/-- `dispatch` returns the attempts of the job it takes, and changes none. -/
+theorem dispatch_att (sh : Core.Shell) (hW : WF sh.s) (hI : Inv (abs sh.s))
+    (hA : sh.attempts.length = sh.s.job.length) {w j a : Int} {sh' : Core.Shell}
+    (h : Core.dispatch.run sh = some ((w, j, a), sh')) :
+    sh'.attempts = sh.attempts ∧ (0 ≤ w → 0 ≤ j ∧ sh.attempts[j.toNat]? = some a) := by
+  rcases dispatch_spec sh hW hI hA with ⟨h', -⟩ | ⟨w', j', g', hw0, hj0, h1, h2, hW', hI', a', ha, h'⟩
+  · rw [h'] at h; obtain ⟨e1, rfl⟩ := Prod.mk.inj (Option.some.inj h)
+    obtain ⟨rfl, -⟩ := Prod.mk.inj e1; exact ⟨rfl, fun h => by omega⟩
+  · rw [h'] at h; obtain ⟨e1, rfl⟩ := Prod.mk.inj (Option.some.inj h)
+    obtain ⟨rfl, e2⟩ := Prod.mk.inj e1; obtain ⟨rfl, rfl⟩ := Prod.mk.inj e2
+    exact ⟨rfl, fun _ => ⟨hj0, ha⟩⟩
 
 theorem shell_new_spec {nw nj : Int} {sh : Core.Shell} (h : Core.shell_new nw nj = some sh) :
     Core.sup_new nw nj = some sh.s ∧ sh.attempts.length = sh.s.job.length ∧ sh.pending = 0 := by
@@ -787,18 +843,18 @@ theorem good_step {nw nj : Int} {c c' : Cfg} (hG : Good nw nj c) (hs : Step c c'
     obtain ⟨_, _, _, _, _, _, _, _, h⟩ := receive_spec c.sh hW hI hG.att _ hpr
     rw [h] at hr; simp at hr
   | idle hp hd hw =>
-    rcases dispatch_spec c.sh hW hI hG.att with ⟨h, hneg⟩ | ⟨w, j, g', hw0, -, -, -, -, -, a, h⟩
+    rcases dispatch_spec c.sh hW hI hG.att with ⟨h, hneg⟩ | ⟨w, j, g', hw0, -, -, -, -, -, a, -, h⟩
     · rw [h] at hd
       obtain ⟨-, rfl⟩ := Prod.mk.inj (Option.some.inj hd)
       exact { hG with pc := by simp, eager := fun _ => hneg, fin := by simp }
     · rw [h] at hd
       have := (Prod.mk.inj (Prod.mk.inj (Option.some.inj hd)).1).1; omega
   | dispFault hp hd =>
-    rcases dispatch_spec c.sh hW hI hG.att with ⟨h, -⟩ | ⟨_, _, _, _, _, _, _, _, _, _, h⟩ <;>
+    rcases dispatch_spec c.sh hW hI hG.att with ⟨h, -⟩ | ⟨_, _, _, _, _, _, _, _, _, _, -, h⟩ <;>
       rw [h] at hd <;> simp at hd
   | spawn hp hd hw =>
     rename_i sh w j a
-    rcases dispatch_spec c.sh hW hI hG.att with ⟨h, -⟩ | ⟨w', j', g', hw0, hj0, h1, h2, hW', hI', a', h⟩
+    rcases dispatch_spec c.sh hW hI hG.att with ⟨h, -⟩ | ⟨w', j', g', hw0, hj0, h1, h2, hW', hI', a', -, h⟩
     · rw [h] at hd; have := (Prod.mk.inj (Prod.mk.inj (Option.some.inj hd)).1).1; omega
     rw [h] at hd
     obtain ⟨hwja, rfl⟩ := Prod.mk.inj (Option.some.inj hd)
@@ -1050,7 +1106,7 @@ theorem shell_progress {nw nj : Int} {c : Cfg} (h : Reach nw nj c) (hd : c.pc �
               exact hnd w hw (by simpa using hwd)
   · -- in the dispatch loop
     obtain ⟨hW, hI, -⟩ := greach hG.reach
-    rcases dispatch_spec c.sh hW hI hG.att with ⟨h, -⟩ | ⟨w, j, g', hw0, -, -, -, -, -, a, h⟩
+    rcases dispatch_spec c.sh hW hI hG.att with ⟨h, -⟩ | ⟨w, j, g', hw0, -, -, -, -, -, a, -, h⟩
     · exact ⟨_, .idle hp h (by omega)⟩
     · exact ⟨_, .spawn hp h hw0⟩
   · exact absurd hp hd
@@ -1139,12 +1195,12 @@ theorem measure_step {nw nj : Int} {c c' : Cfg} (hG : Good nw nj c) (hs : Step c
   | recvFault => exact absurd hG'.pc (by simp)
   | dispFault => exact absurd hG'.pc (by simp)
   | idle hp hd hw =>
-    rcases dispatch_spec c.sh hW hI hG.att with ⟨h, -⟩ | ⟨w, j, g', hw0, -, -, -, -, -, a, h⟩
+    rcases dispatch_spec c.sh hW hI hG.att with ⟨h, -⟩ | ⟨w, j, g', hw0, -, -, -, -, -, a, -, h⟩
     · rw [h] at hd; obtain ⟨-, rfl⟩ := Prod.mk.inj (Option.some.inj hd)
       right; simp [μ, pcw, hp]
     · rw [h] at hd; have := (Prod.mk.inj (Prod.mk.inj (Option.some.inj hd)).1).1; omega
   | spawn hp hd hw =>
-    rcases dispatch_spec c.sh hW hI hG.att with ⟨h, -⟩ | ⟨w', j', g', hw0, hj0, h1, h2, hW', hI', a', h⟩
+    rcases dispatch_spec c.sh hW hI hG.att with ⟨h, -⟩ | ⟨w', j', g', hw0, hj0, h1, h2, hW', hI', a', -, h⟩
     · rw [h] at hd; have := (Prod.mk.inj (Prod.mk.inj (Option.some.inj hd)).1).1; omega
     rw [h] at hd
     obtain ⟨hwja, rfl⟩ := Prod.mk.inj (Option.some.inj hd)
