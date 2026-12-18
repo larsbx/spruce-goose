@@ -502,12 +502,11 @@ COREOPT_LEAN = ROOT / "proof" / "Supervisor" / "CoreOpt.lean"
 # The core's specializations that code generation emits on their own in the live
 # system (the rest are inlined into these or into the threads).
 OPT_SPECS = ("decode", "apply", "check", "receive", "dispatch", "next_take")
-THREADSOPT_LEAN = ROOT / "proof" / "Supervisor" / "ThreadsOpt.lean"
-# Printer arguments: the core's variables keep the ids its proofs name (from 56); the
-# threads' are renumbered above them, so the shared store keeps them apart.
-OPT_CORE = ("CoreOpt", "src/core.goose", *OPT_SPECS, "--varbase=56")
-OPT_THREADS = ("ThreadsOpt", "src/shell.goose", "worker", "monitor", "emit", "supervisor",
-               "--queues=Rec,Logged", "--base=CoreOpt:CoreOpt", "--varbase=200")
+# One program: the core's specializations and the threads'. Variables are renumbered
+# densely per file: the core's keep the ids its proofs name (from 56), the threads' sit
+# above them (from 200), so one store keeps them apart.
+OPT_CORE = ("CoreOpt", "src/core.goose,src/shell.goose", *OPT_SPECS, "worker", "monitor", "emit",
+            "supervisor", "--queues=Rec,Logged", "--varbase=src/core.goose:56,src/shell.goose:200")
 
 
 def opt_translate(root: Path = ROOT, printer: Path = AST2LEAN, what: tuple = OPT_CORE) -> tuple[str | None, str]:
@@ -530,8 +529,7 @@ def goose_translations(translator: Path = GOOSE2LEAN, root: Path = ROOT, printer
     return [("src/core.goose", goose_translate(root / "src" / "core.goose", translator), CORE_LEAN),
             ("src/shell.goose", goose_translate(root / "src" / "shell.goose", translator,
                                                 THREAD_ARGS + CORE_DECLS + THREAD_DECLS), THREADS_LEAN),
-            ("src/system.goose -O2 (optimized core)", opt_translate(root, printer), COREOPT_LEAN),
-            ("src/system.goose -O2 (optimized threads)", opt_translate(root, printer, OPT_THREADS), THREADSOPT_LEAN)]
+            ("src/system.goose -O2 (optimized core and threads)", opt_translate(root, printer), COREOPT_LEAN)]
 
 
 def translate(spec: Path, translator: Path = QNT2LEAN) -> tuple[str | None, str]:

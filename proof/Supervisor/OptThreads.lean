@@ -1,4 +1,3 @@
-import Supervisor.ThreadsOpt
 import Supervisor.Threads
 import Supervisor.OptCalls
 import Supervisor.CoreDriver
@@ -12,7 +11,7 @@ received to its next action. Both sides are given as that function here, with a
 budget `b` of actions and the received messages `O`:
 
 * `mobs`: the machine of `Threads.lean` (`Threads.prog`), action by action;
-* `oobs`: the optimized tree (`ThreadsOpt.lean`) under `GooseSem`, whose effects log
+* `oobs`: the optimized tree (`CoreOpt.lean`) under `GooseSem`, whose effects log
   their requests and halt when the budget or the messages run out.
 
 `Eqv` says the two agree: the same requests in the same order, ending the same way
@@ -71,13 +70,13 @@ def σ0 (O : List Core.Rec) (b F : Nat) : Store := fun j =>
 /-- The optimized thread `sp` on `args`: its log and how it ended; `none` if it is stuck
 or undefined (a theorem's job to exclude). -/
 def oobs (n sp : Nat) (args : List V) (O : List Core.Rec) (b F : Nat) : Option (List V × Fin) :=
-  match ThreadsOpt.prog sp with
+  match CoreOpt.prog sp with
   | none => none
   | some (ps, body) =>
     match bindAll (σ0 O b F) ps (argv args) with
     | none => none
     | some σ =>
-      match ev (calls ThreadsOpt.prog n) body σ with
+      match ev (calls CoreOpt.prog n) body σ with
       | .ok (.halt, σ') => (asArr (σ' LOG)).map (·, .halt)
       | .ok (.v _, σ') => (asArr (σ' LOG)).map (·, .exit)
       | .ok _ => none
@@ -100,7 +99,7 @@ syntax "tr" ("[" Lean.Parser.Tactic.simpLemma,* "]")? : tactic
 macro_rules
   | `(tactic| tr) => `(tactic| tr [])
   | `(tactic| tr [$xs,*]) => `(tactic| simp [Eqv, norm, oobs, mobs, prog, monitor_at, worker, poisoned,
-      contained, emod, ckI, ThreadsOpt.prog, ThreadsOpt.sp32, ThreadsOpt.sp33, CoreOpt.prog, calls, σ0,
+      contained, emod, ckI, CoreOpt.prog, CoreOpt.sp32, CoreOpt.sp33, CoreOpt.prog, calls, σ0,
       argv, bindAll, effect, perform, logs, rqPut, encMsg, encRec, Msg.q, ev, seqV, seqS, seqL, seqP, need,
       ret1, deref, asBool, asInt, asArr, bop, fits, upd, LOG, ORC, BUDGET, FUEL, Core.COMPLETE, Core.CRASH, failure, Alternative.failure, $xs,*])
 
@@ -144,7 +143,7 @@ def alphaE (src sr m o x xd xb y yd : Nat) : E :=
     .push 82 (.var o) (.fld (.var sr) 2), .push 82 (.var o) (.fld (.var sr) 3),
     .forA x (.fld (.var sr) 0) (alphaB0 o x xd xb)] (.forA y (.fld (.var sr) 1) (alphaB1 o y yd)))
 
-theorem sp10_alpha : ThreadsOpt.sp10.2 = .blk [.decl [278] (.mk 0 [.var 275, .var 276, .arrLit []]),
+theorem sp10_alpha : CoreOpt.sp10.2 = .blk [.decl [278] (.mk 0 [.var 275, .var 276, .arrLit []]),
     alphaE 277 279 278 280 281 282 283 284 285, .eff (.qput 1) [.var 278]] (.lit .unit) := rfl
 
 /-- `alpha`'s output for `g`. -/
@@ -274,18 +273,18 @@ theorem emit_call (n : Nat) (r : Core.Rec) (ok : Bool) (g : Core.Sup) (rt : Nat)
     (σ : Store) (hrt : rt < 275 ∨ 285 < rt) (hg : getAt (σ rt) pth = some (encSup g))
     (hL : g.slot.length ≤ 16 ∧ g.job.length ≤ 64) :
     ∃ σ', (∀ j, (j < 275 ∨ 285 < j) → σ' j = σ j) ∧
-      calls ThreadsOpt.prog (n + 1) 10 [encRec r, .bool ok, .ref rt pth] σ =
+      calls CoreOpt.prog (n + 1) 10 [encRec r, .bool ok, .ref rt pth] σ =
         perform σ' (rqPut 1 (encMsg (logged r ok g))) (fun σ => .ok (.v .unit, σ)) := by
   have hn : rt ≠ 275 ∧ rt ≠ 276 ∧ rt ≠ 277 ∧ rt ≠ 278 := by omega
-  obtain ⟨σ', ha, hm', hf'⟩ := alpha_ev (calls ThreadsOpt.prog n) 277 279 278 280 281 282 283 284 285 rt pth
+  obtain ⟨σ', ha, hm', hf'⟩ := alpha_ev (calls CoreOpt.prog n) 277 279 278 280 281 282 283 284 285 rt pth
     (upd (upd (upd (upd σ 275 (encRec r)) 276 (.bool ok)) 277 (.ref rt pth)) 278
       (.tag 0 [encRec r, .bool ok, .arr []])) g (encRec r) (.bool ok) []
     (by simp [List.nodup_cons]; omega) (by simp [upd]) (by simp [upd, hn, hg]) (by simp [upd]) hL
   refine ⟨σ', fun j hj => ?_, ?_⟩
   · have : j ≠ 275 ∧ j ≠ 276 ∧ j ≠ 277 ∧ j ≠ 278 := by omega
     rw [hf' j (by simp; omega)]; simp [upd, this]
-  · have hp : ThreadsOpt.sp10.1 = [275, 276, 277] := rfl
-    simp only [calls, ThreadsOpt.prog, sp10_alpha, hp, argv, bindAll]
+  · have hp : CoreOpt.sp10.1 = [275, 276, 277] := rfl
+    simp only [calls, CoreOpt.prog, sp10_alpha, hp, argv, bindAll]
     simp [ev, seqS, seqV, seqL, need, ret1, upd, effect]
     simp only [bindAll, ha, hm', deref]
     simp only [encMsg, logged, perform]

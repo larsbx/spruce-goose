@@ -41,12 +41,13 @@ class Printer:
         self.nbodies = 0
         self.prefix = ""
         self.ren = None       # original id -> printed id; None: collect the ids used
-        self.seen = []
+        self.seen = []        # (file of the specialization printing it, id)
+        self.file = None
 
     def v(self, i):
         """A variable id as printed: renumbered densely from --varbase, in order of id."""
         if self.ren is None:
-            self.seen.append(i)
+            self.seen.append((self.file, i))
             return i
         return self.ren[i]
 
@@ -266,7 +267,8 @@ def main(path, module, ns, file, *names):
     base = opt.get("base")      # Module:Namespace whose `prog` serves every other id
     doc = json.load(open(path))
     pr = Printer(doc)
-    specs = [s for s in doc["specs"] if s["file"] == file and s["name"] in names]
+    files = file.split(",")
+    specs = [s for s in doc["specs"] if s["file"] in files and s["name"] in names]
     missing = set(names) - {s["name"] for s in specs}
     if missing:
         raise Refused(f"no specialization of {sorted(missing)}")
@@ -275,10 +277,15 @@ def main(path, module, ns, file, *names):
            "do not edit. Each definition is one specialization: its parameters and body. -/", "",
            f"namespace {ns}", "open GS", ""]
     if "varbase" in opt:          # a first pass collects the ids, the second prints them
-        for s in specs:
-            pr.prefix, pr.bodies, pr.nbodies = "", [], 0
+        for s in specs:           # densely per file: FILE:BASE,... (or one BASE for all)
+            pr.prefix, pr.bodies, pr.nbodies, pr.file = "", [], 0, s["file"]
             pr.vs(s["params"]), pr.e(s["body"])
-        pr.ren = {i: int(opt["varbase"]) + k for k, i in enumerate(sorted(set(pr.seen)))}
+        bases = dict(x.rsplit(":", 1) for x in opt["varbase"].split(",")) if ":" in opt["varbase"] \
+            else {f: opt["varbase"] for f in files}
+        pr.ren = {}
+        for f in files:
+            ids = sorted({i for g, i in pr.seen if g == f})
+            pr.ren.update({i: int(bases[f]) + k for k, i in enumerate(ids)})
     else:
         pr.ren = {i: i for i in doc and (v["id"] for v in doc["vars"])}
     for s in specs:

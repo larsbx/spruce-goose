@@ -51,8 +51,8 @@ def encEv : Core.Ev → V
   | .Crash x => .tag 3 [.int x.w]
   | .Restart x => .tag 4 [.int x.w]
 
-/-- The root holding the supervisor's `Shell`: no variable of the program. -/
-abbrev R : Nat := 1000000
+/-- The root holding the supervisor's `Shell`: its variable `sh` in the optimized program (no core variable). -/
+abbrev R : Nat := 204
 
 /-- A specialization's result: its value, from falling off the end or returning. -/
 def outVal (sp : Nat) : Out → Option V
