@@ -160,6 +160,13 @@ def cat (pre : List V) (x : List V × Fin) : List V × Fin := (pre ++ x.1, x.2)
 def Sim (r : Res) (pre : List V) (s : St) (O : List Core.Rec) (b : Nat) : Prop :=
   ∃ N, Eqv (obsR r) ((mobs N s O b).map (cat pre))
 
+/-- What the supervisor keeps of its `Shell` between iterations. -/
+structure SI (sh : Core.Shell) : Prop where
+  wf : WF sh.s
+  inv : Supervisor.Inv (abs sh.s)
+  sb : SB sh
+  len : sh.attempts.length = sh.s.job.length
+
 /-- The supervisor's variables and the thread's reserved slots, against the machine's `l`. -/
 structure SR (l : supervisorL) (O : List Core.Rec) (b F : Nat) (pre : List V) (σ : Store) : Prop where
   live : σ 202 = .bool l.live
@@ -169,10 +176,7 @@ structure SR (l : supervisorL) (O : List Core.Rec) (b F : Nat) (pre : List V) (�
   bud : σ BUDGET = .int b
   fuel : σ FUEL = .int F
   log : σ LOG = .arr pre
-  wf : WF l.sh.s
-  inv : Supervisor.Inv (abs l.sh.s)
-  sb : SB l.sh
-  len : l.sh.attempts.length = l.sh.s.job.length
+  si : SI l.sh
   kinds : ∀ r ∈ O, r.kind < Supervisor.Wire.PROBE
   crash : l.sh.s.crashes + (ncr O : Int) < 2147483647
 
@@ -291,5 +295,350 @@ theorem step_crashes {s t : Supervisor.State} {k w j : Int} {b : Bool} (hk : k <
       have hf := (apply_frame ha).2.2.2.2.1
       rcases toEv_cases he with ⟨hk, -, rfl⟩ | ⟨hk, -, -, rfl⟩ | ⟨hk, -, -, rfl⟩ | ⟨hk, -, rfl⟩ | ⟨hk, -, rfl⟩ <;>
         simp_all [Core.SUBMIT, Core.TAKE, Core.COMPLETE, Core.CRASH, Core.RESTART]
+
+/-! ## The loop body, piece by piece
+
+`Kp`: the supervisor's parameters and the loop bound, which no piece writes. -/
+
+def Kp (j : Nat) : Prop := (200 ≤ j ∧ j ≤ 203) ∨ j = FUEL
+
+theorem ev_blk (c : Calls) (ss : List E) (tl : E) (σ : Store) : ev c (.blk ss tl) σ = seqS c ss σ (ev c tl) := by
+  simp [ev]
+
+theorem ev_ite (c : Calls) (cd t f : E) (σ : Store) : ev c (.ite cd t f) σ =
+    seqV (ev c cd σ) fun x σ => need (asBool x) fun x => if x then ev c t σ else ev c f σ := by
+  simp [ev]
+
+theorem ev_inl (c : Calls) (sp : Nat) (b : E) (σ : Store) : ev c (.inl sp b) σ =
+    match ev c b σ with
+    | .ok (.ret t x, σ) => if t = sp then ret1 σ x else .ok (.ret t x, σ)
+    | r => r := by
+  rw [ev]; generalize ev c b σ = r
+  rcases r with _ | ⟨o, _⟩
+  · rfl
+  · cases o <;> rfl
+
+theorem seqV_ok (x : V) (σ : Store) (k : V → Store → Res) : seqV (.ok (.v x, σ)) k = k x σ := rfl
+
+theorem seqS_v {c : Calls} {s : E} {ss : List E} {σ σ' : Store} {x : V} {k : Store → Res}
+    (h : ev c s σ = .ok (.v x, σ')) : seqS c (s :: ss) σ k = seqS c ss σ' k := by
+  simp [seqS, seqV, h]
+
+theorem seqS_o {c : Calls} {s : E} {ss : List E} {σ : Store} {r : Res} {k : Store → Res}
+    (h : ev c s σ = r) (hr : ∀ x σ', r ≠ .ok (.v x, σ')) : seqS c (s :: ss) σ k = r := by
+  simp only [seqS, seqV, h]
+  rcases r with f | ⟨o, σ'⟩
+  · rfl
+  · cases o <;> first | rfl | exact absurd rfl (hr _ _)
+
+/-- Receiving: the oracle's next record, if the budget allows. -/
+theorem qget_ev (c : Calls) (σ : Store) (r : Core.Rec) (O : List Core.Rec) (b : Nat)
+    (ho : σ ORC = .arr ((r :: O).map encRec)) (hb : σ BUDGET = .int (b + 1)) :
+    ev c (.decl [217] (.eff (.qget 0) [])) σ =
+      .ok (.v .unit, GS.upd (GS.upd (GS.upd (logs σ (rqGet 0)) BUDGET (.int b)) ORC (.arr (O.map encRec))) 217
+        (encRec r)) := by
+  simp [ev, seqL, seqV, effect, ho, perform, logs, hb, ret1, need, bindAll, GS.upd, ORC, BUDGET, LOG]
+
+theorem qget_halt (c : Calls) (σ : Store) (O : List Core.Rec) (b : Nat)
+    (ho : σ ORC = .arr (O.map encRec)) (hb : σ BUDGET = .int b) (h0 : b = 0 ∨ O = []) :
+    ev c (.decl [217] (.eff (.qget 0) [])) σ = .ok (.halt, logs σ (rqGet 0)) := by
+  rcases h0 with rfl | rfl
+  · cases O <;> simp [ev, seqL, seqV, effect, ho, perform, logs, hb]
+  · simp [ev, seqL, seqV, effect, ho]
+
+theorem stop_ev (c : Calls) (σ : Store) (r : Core.Rec) (h : σ 217 = encRec r) :
+    ev c stopS σ = if r.kind = 6 then .ok (.brk, σ) else .ok (.v .unit, σ) := by
+  by_cases hk : r.kind = 6 <;> simp [stopS, ev, seqV, seqS, need, ret1, deref, asTag, encRec, h, bop, asBool, hk]
+
+theorem probe_ev (c : Calls) (σ : Store) (r : Core.Rec) (h : σ 217 = encRec r) (hk : r.kind < 8) :
+    ev c probeS σ = .ok (.v .unit, σ) := by
+  simp [probeS, ev, seqV, need, ret1, deref, asTag, encRec, h, bop, asBool, show ¬ r.kind ≥ 8 by omega]
+
+theorem recv_ev (n : Nat) (sh : Core.Shell) (r : Core.Rec) (σ : Store) (h204 : σ 204 = encShell sh)
+    (h217 : σ 217 = encRec r)
+    (hW : WF sh.s) (hI : Supervisor.Inv (abs sh.s)) (hS : SB sh) (hA : sh.attempts.length = sh.s.job.length)
+    (hk : r.kind < Supervisor.Wire.PROBE) (hB : r.kind = Core.CRASH → sh.s.crashes < 2147483647)
+    {b : Bool} {x : Int} {sh' : Core.Shell} (hr : (Core.receive r).run sh = some ((b, x), sh')) :
+    ∃ σ', ev (calls CoreOpt.prog (n + 2)) recvS σ = .ok (.v .unit, GS.upd (GS.upd σ' 249 (.bool b)) 250 (.int x)) ∧
+      σ' 204 = encShell sh' ∧ ∀ j, j ≠ 204 → (j < 56 ∨ 112 < j) → σ' j = σ j := by
+  obtain ⟨σ', hc, hR, hf⟩ := recv_call n sh r σ h204 hW hI hS hA hk hB hr
+  refine ⟨σ', ?_, hR, hf⟩
+  simp only [recvS, ev, seqL, seqV, seqP, h204, encShell, h217]
+  simp [R] at hc
+  simp [h217, hc, ret, ret1, need, bindAll, GS.upd]
+
+theorem disp_ev (n : Nat) (sh : Core.Shell) (σ : Store) (h204 : σ 204 = encShell sh)
+    (hW : WF sh.s) (hI : Supervisor.Inv (abs sh.s)) (hA : sh.attempts.length = sh.s.job.length)
+    {w j a : Int} {sh' : Core.Shell} (hd : Core.dispatch.run sh = some ((w, j, a), sh')) :
+    ∃ σ', ev (calls CoreOpt.prog (n + 2)) (.decl [262, 263, 264] (.call 30 [(.addr (.var 204))])) σ =
+        .ok (.v .unit, GS.upd (GS.upd (GS.upd σ' 262 (.int w)) 263 (.int j)) 264 (.int a)) ∧
+      σ' 204 = encShell sh' ∧ ∀ i, i ≠ 204 → (i < 56 ∨ 126 < i) → σ' i = σ i := by
+  obtain ⟨σ', hc, hR, hf⟩ := disp_call n sh σ h204 hW hI hA hd
+  refine ⟨σ', ?_, hR, hf⟩
+  simp only [ev, seqL, seqV, seqP, h204, encShell]
+  simp [R] at hc
+  simp [hc, ret, ret1, need, bindAll, GS.upd]
+
+theorem seqV_perform (σ : Store) (r : V) (k : Store → Res) (K : V → Store → Res) :
+    seqV (perform σ r k) K = perform σ r (fun σ => seqV (k σ) K) := by
+  unfold perform; split
+  · split <;> rfl
+  · rfl
+
+/-- `emit`, inlined: the `Logged` message of `e1`, `e2` and `alpha`, put on queue 1. -/
+theorem emit_blk (c : Calls) (src m sr o x xd xb y yd : Nat) (mkr okE : E) (σ : Store) (sh : Core.Shell)
+    (e1 e2 : V) (hd : [204, m, sr, o, x, xd, xb, y, yd].Nodup) (hs : src ≠ 204 ∧ src ≠ m)
+    (h204 : σ 204 = encShell sh) (hW : WF sh.s)
+    (h1 : ev c mkr (GS.upd σ src (.ref 204 [0])) = .ok (.v e1, GS.upd σ src (.ref 204 [0])))
+    (h2 : ev c okE (GS.upd σ src (.ref 204 [0])) = .ok (.v e2, GS.upd σ src (.ref 204 [0]))) :
+    ∃ σ', (∀ j, j ∉ [src, sr, o, x, xd, xb, y, yd, m] → σ' j = σ j) ∧
+      ev c (.blk (emitE 0 0 src m mkr okE sr o x xd xb y yd) (.lit .unit)) σ =
+        perform σ' (rqPut 1 (.tag 0 [e1, e2, .arr ((alist sh.s).map .int)])) (fun σ => .ok (.v .unit, σ)) := by
+  have hm204 : m ≠ 204 := by intro h; subst h; simp at hd
+  obtain ⟨σ', ha, hm', hf'⟩ := alpha_ev c src sr m o x xd xb y yd 204 [0]
+    (GS.upd (GS.upd σ src (.ref 204 [0])) m (.tag 0 [e1, e2, .arr []])) sh.s e1 e2 []
+    hd (by rw [su_ne _ _ hs.2, su_eq]) (by rw [su_ne _ _ (Ne.symm hm204), su_ne _ _ (Ne.symm hs.1), h204]; rfl)
+    (su_eq _ _ _) (wf_len hW)
+  refine ⟨σ', fun j hj => ?_, ?_⟩
+  · simp only [List.mem_cons, List.not_mem_nil, or_false, not_or] at hj
+    obtain ⟨a0, a1, a2, a3, a4, a5, a6, a7, a8⟩ := hj
+    rw [hf' j (by simp [a1, a2, a3, a4, a5, a6, a7, a8]), su_ne _ _ a8, su_ne _ _ a0]
+  · simp only [emitE, ev, seqS, seqV, seqP, seqL, h204, encShell, need, bindAll, ret1, List.nil_append]
+    simp only [h1, h2, seqV, seqL, ev, ret1, need, bindAll]
+    rw [ha]
+    simp only [seqV, seqL, ev, ret1, effect, need, deref, hm']
+    simp only [perform]
+    cases σ' BUDGET <;> simp
+    rename_i b; by_cases h : 0 < b <;> simp [h]
+
+/-! ## The shell's invariants across `receive` and `dispatch` -/
+
+/-- A step of the model counts a crash or a restart exactly when it accepts one. -/
+theorem step_counts {s t : Supervisor.State} {k w j : Int} {b : Bool} (hk : k < Supervisor.Wire.PROBE)
+    (h : Supervisor.Wire.step s k w j = (t, b)) :
+    t.crashes = s.crashes + (if b ∧ k = Core.CRASH then 1 else 0) ∧
+    t.restarts = s.restarts + (if b ∧ k = Core.RESTART then 1 else 0) := by
+  simp only [Supervisor.Wire.step, show ¬ k ≥ Supervisor.Wire.PROBE by omega, ite_false] at h
+  cases he : Supervisor.Wire.toEv k w j with
+  | none => simp [he] at h; obtain ⟨rfl, rfl⟩ := h; simp
+  | some ev =>
+    cases ha : Supervisor.apply ev s with
+    | none => simp [he, ha] at h; obtain ⟨rfl, rfl⟩ := h; simp
+    | some t' =>
+      simp [he, ha] at h; obtain ⟨rfl, rfl⟩ := h
+      have hf := (apply_frame ha).2.2.2.2
+      rcases toEv_cases he with ⟨hk, -, rfl⟩ | ⟨hk, -, -, rfl⟩ | ⟨hk, -, -, rfl⟩ | ⟨hk, -, rfl⟩ | ⟨hk, -, rfl⟩ <;>
+        simp_all [Core.SUBMIT, Core.TAKE, Core.COMPLETE, Core.CRASH, Core.RESTART]
+
+theorem step_J {s t : Supervisor.State} {k w j : Int} {b : Bool} (hk : k < Supervisor.Wire.PROBE)
+    (h : Supervisor.Wire.step s k w j = (t, b)) : t.J = s.J := by
+  simp only [Supervisor.Wire.step, show ¬ k ≥ Supervisor.Wire.PROBE by omega, ite_false] at h
+  cases he : Supervisor.Wire.toEv k w j with
+  | none => simp [he] at h; rw [← h.1]
+  | some ev =>
+    cases ha : Supervisor.apply ev s with
+    | none => simp [he, ha] at h; rw [← h.1]
+    | some t' => simp [he, ha] at h; rw [← h.1]; exact (apply_frame ha).2.1
+
+theorem recv_si {sh sh' : Core.Shell} (hS : SI sh) (r : Core.Rec) (hk : r.kind < Supervisor.Wire.PROBE)
+    (hB : r.kind = Core.CRASH → sh.s.crashes < 2147483647) {b : Bool} {x : Int}
+    (hr : (Core.receive r).run sh = some ((b, x), sh')) :
+    SI sh' ∧ sh'.s.crashes ≤ sh.s.crashes + (if r.kind = Core.CRASH then 1 else 0) := by
+  have hatt := receive_att sh hS.wf hS.inv hS.len hS.sb r hk hB hr
+  obtain ⟨b', g', att, -, h2, hW', hI', hl, hr'⟩ := receive_spec sh hS.wf hS.inv hS.len hS.sb r hk hB
+  rw [hr] at hr'
+  obtain ⟨⟨rfl, -⟩, rfl⟩ := Prod.mk.inj (Option.some.inj hr')
+  have hc := step_counts hk h2
+  have hJ := step_J hk h2
+  have e1 : (abs g').crashes = g'.crashes.toNat := rfl
+  have e2 : (abs sh.s).crashes = sh.s.crashes.toNat := rfl
+  have e3 : (abs g').restarts = g'.restarts.toNat := rfl
+  have e4 : (abs sh.s).restarts = sh.s.restarts.toNat := rfl
+  have e5 : (abs g').J = g'.job.length := rfl
+  have e6 : (abs sh.s).J = sh.s.job.length := rfl
+  have w1 := hS.wf.2.1; have w2 := hS.wf.2.2.1; have w3 := hW'.2.1; have w4 := hW'.2.2.1
+  have hcr : g'.crashes = sh.s.crashes + (if b = true ∧ r.kind = Core.CRASH then 1 else 0) := by
+    have := hc.1; rw [e1, e2] at this
+    by_cases hh : b = true ∧ r.kind = Core.CRASH <;> simp only [hh, and_self, ite_true, ite_false, and_true, true_and, not_false_eq_true] at this ⊢ <;> omega
+  have hre : g'.restarts = sh.s.restarts + (if b = true ∧ r.kind = Core.RESTART then 1 else 0) := by
+    have := hc.2; rw [e3, e4] at this
+    by_cases hh : b = true ∧ r.kind = Core.RESTART <;> simp only [hh, and_self, ite_true, ite_false, and_true, true_and, not_false_eq_true] at this ⊢ <;> omega
+  have hp := hS.sb.1
+  refine ⟨⟨hW', hI', ⟨?_, ?_⟩, ?_⟩, ?_⟩
+  · simp only [hcr, hre, hp]
+    by_cases hb : b <;> by_cases hc1 : r.kind = Core.CRASH <;> by_cases hc2 : r.kind = Core.RESTART <;>
+      simp [hb, hc1, hc2] <;> (try omega) <;> simp_all [Core.CRASH, Core.RESTART]
+  · intro a ha
+    simp only at ha ⊢
+    rcases hatt with ⟨hb, hkc, j0, -, -, hj0, he⟩ | ⟨-, he⟩
+    · simp only at he; rw [he] at ha
+      have hcr' : g'.crashes = sh.s.crashes + 1 := by simp [hcr, hb, hkc]
+      rcases List.mem_or_eq_of_mem_set ha with ha | rfl
+      · have := hS.sb.2 a ha; constructor <;> omega
+      · have hm : sh.attempts.getD j0 0 ∈ sh.attempts := by
+          simp [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hj0]
+        have := hS.sb.2 _ hm; constructor <;> omega
+    · simp only at he; rw [he] at ha
+      have := hS.sb.2 a ha
+      have : sh.s.crashes ≤ g'.crashes := by rw [hcr]; split <;> omega
+      constructor <;> omega
+  · simp only; rw [hl, hS.len, ← e5, ← e6, hJ]
+  · simp only [hcr]; split <;> split <;> simp_all <;> omega
+
+theorem disp_si {sh sh' : Core.Shell} (hS : SI sh) {w j a : Int}
+    (hd : Core.dispatch.run sh = some ((w, j, a), sh')) :
+    SI sh' ∧ sh'.s.crashes = sh.s.crashes ∧ (w < 0 → sh' = sh) := by
+  rcases dispatch_spec sh hS.wf hS.inv hS.len with ⟨h', -⟩ | ⟨w', j', g', hw0, hj0, -, h2, hW', hI', a', -, h'⟩
+  · rw [h'] at hd
+    obtain ⟨-, rfl⟩ := Prod.mk.inj (Option.some.inj hd)
+    exact ⟨hS, rfl, fun _ => rfl⟩
+  · rw [h'] at hd
+    obtain ⟨e1, rfl⟩ := Prod.mk.inj (Option.some.inj hd)
+    obtain ⟨rfl, -⟩ := Prod.mk.inj e1
+    have hk : Core.TAKE < Supervisor.Wire.PROBE := by decide
+    have hc := step_counts hk h2
+    have hJ := step_J hk h2
+    have e1 : (abs g').crashes = g'.crashes.toNat := rfl
+    have e2 : (abs sh.s).crashes = sh.s.crashes.toNat := rfl
+    have e3 : (abs g').restarts = g'.restarts.toNat := rfl
+    have e4 : (abs sh.s).restarts = sh.s.restarts.toNat := rfl
+    have e5 : (abs g').J = g'.job.length := rfl
+    have e6 : (abs sh.s).J = sh.s.job.length := rfl
+    have w1 := hS.wf.2.1; have w2 := hS.wf.2.2.1; have w3 := hW'.2.1; have w4 := hW'.2.2.1
+    have ht1 : Core.TAKE ≠ Core.CRASH := by decide
+    have ht2 : Core.TAKE ≠ Core.RESTART := by decide
+    simp only [ht1, ht2, and_false, ite_false, Nat.add_zero, e1, e2, e3, e4] at hc
+    have hcr : g'.crashes = sh.s.crashes := by omega
+    have hre : g'.restarts = sh.s.restarts := by omega
+    refine ⟨⟨hW', hI', ⟨?_, fun x hx => ?_⟩, ?_⟩, hcr, fun h => absurd hw0 (by omega)⟩
+    · simp only [hcr, hre]; exact hS.sb.1
+    · simp only [hcr]; exact hS.sb.2 x hx
+    · simp only; rw [hS.len, ← e5, ← e6, hJ]
+
+theorem seqS_append (c : Calls) (a b : List E) (σ : Store) (k : Store → Res) :
+    seqS c (a ++ b) σ k = seqS c a σ (fun σ => seqS c b σ k) := by
+  induction a generalizing σ with
+  | nil => rfl
+  | cons s ss ih => simp only [List.cons_append, seqS]; congr; funext x σ; exact ih σ
+
+theorem perform_v (σ : Store) (rq : V) (k : Store → Res) (b : Nat) (hb : σ BUDGET = .int (b + 1)) :
+    perform σ rq k = k (GS.upd (logs σ rq) BUDGET (.int b)) := by
+  simp [perform, hb]
+
+theorem perform_h (σ : Store) (rq : V) (k : Store → Res) (hb : σ BUDGET = .int 0) :
+    perform σ rq k = .ok (.halt, logs σ rq) := by
+  simp [perform, hb]
+
+/-- `loop`'s step, after an iteration of the outer loop's body. -/
+def contL (c : Calls) (k : Nat) : Res → Res
+  | .ok (.brk, σ) => ret1 σ .unit
+  | .ok (.ret t x, σ) => .ok (.ret t x, σ)
+  | .ok (.halt, σ) => .ok (.halt, σ)
+  | .ok (_, σ) => loopF (ev c CoreOpt.sp7_b3) k σ
+  | .error f => .error f
+
+theorem loopF_b3 (c : Calls) (k : Nat) (σ : Store) :
+    loopF (ev c CoreOpt.sp7_b3) (k + 1) σ = contL c k (ev c CoreOpt.sp7_b3 σ) := by
+  simp only [loopF, contL]; rfl
+
+/-- The outer loop from `σ` with bound `k`, then `emit(END)`. -/
+def Lo (c : Calls) (k : Nat) (σ : Store) : Res :=
+  seqV (loopF (ev c CoreOpt.sp7_b3) k σ) (fun _ σ => Kend c σ)
+
+theorem perform_congr (σ : Store) (rq : V) (k k' : Store → Res)
+    (h : ∀ b : Int, k (GS.upd (logs σ rq) BUDGET (.int b)) = k' (GS.upd (logs σ rq) BUDGET (.int b))) :
+    perform σ rq k = perform σ rq k' := by
+  unfold perform; split
+  · split
+    · exact h _
+    · rfl
+  · rfl
+
+theorem logs_ne (σ : Store) (rq : V) {i : Nat} (h : i ≠ LOG) : logs σ rq i = σ i := su_ne _ _ h
+
+/-- One iteration of the dispatch loop: no take, and it breaks; or a take, put and spawned. -/
+theorem inl_perform (sp : Nat) (σ : Store) (rq : V) :
+    (match perform σ rq (fun σ => .ok (.v .unit, σ)) with
+      | .ok (.ret t x, σ) => if t = sp then ret1 σ x else .ok (.ret t x, σ)
+      | r => r) = perform σ rq (fun σ => .ok (.v .unit, σ)) := by
+  simp only [perform]
+  cases σ BUDGET <;> simp
+  rename_i b; by_cases h : 0 < b <;> simp [h]
+
+def SD (σ : Store) (w j a : Int) : Store := GS.upd (GS.upd (GS.upd σ 262 (.int w)) 263 (.int j)) 264 (.int a)
+
+theorem b12_ev (n : Nat) (sh : Core.Shell) (σ : Store) (h204 : σ 204 = encShell sh) (hS : SI sh)
+    {pm : Int} (h203 : σ 203 = .int pm)
+    {w j a : Int} {sh' : Core.Shell} (hd : Core.dispatch.run sh = some ((w, j, a), sh')) :
+    ∃ σd, σd 204 = encShell sh' ∧ (∀ i, (Kp i ∨ i = LOG ∨ i = BUDGET ∨ i = ORC) → σd i = σ i) ∧
+      ev (calls CoreOpt.prog (n + 2)) CoreOpt.sp7_b12 σ =
+        if 0 ≤ w then
+          perform σd (rqPut 1 (encMsg (logged ⟨1, w, j⟩ true sh'.s))) fun σ1 =>
+            perform σ1 (rqSpawn 32 [.int w, .int j, .int a, .int pm]) fun σ2 => .ok (.v .unit, σ2)
+        else .ok (.brk, σd) := by
+  obtain ⟨hS', -, -⟩ := disp_si hS hd
+  obtain ⟨σ', hev, hR, hf⟩ := disp_ev n sh σ h204 hS.wf hS.inv hS.len hd
+  have hK : ∀ i, (Kp i ∨ i = LOG ∨ i = BUDGET ∨ i = ORC) → σ' i = σ i := by
+    intro i hi; apply hf i <;> simp only [Kp, LOG, BUDGET, ORC, FUEL] at hi <;> omega
+  have hcond : ev (calls CoreOpt.prog (n + 2)) (.bin .ge 0 (.var 262) (.lit (.int (0 : Int)))) (SD σ' w j a) = .ok (.v (.bool (decide (w ≥ 0))), SD σ' w j a) := by
+    simp [ev, seqV, need, ret1, deref, SD, GS.upd, bop]
+  rw [b12_eq, ev_blk, seqS_v hev]
+  simp only [seqS]
+  rw [show GS.upd (GS.upd (GS.upd σ' 262 (.int w)) 263 (.int j)) 264 (.int a) = SD σ' w j a from rfl,
+    ev_ite, hcond]
+  by_cases hw0 : 0 ≤ w
+  · let σ5 := GS.upd (SD σ' w j a) 265 (.tag 0 [.int 1, .int w, .int j])
+    have h5 : σ5 204 = encShell sh' := by simp [σ5, SD, GS.upd, hR]
+    obtain ⟨σe, hfe, hee⟩ := emit_blk (calls CoreOpt.prog (n + 2)) 266 267 268 269 270 271 272 273 274
+      (.var 265) (.lit (.bool true)) σ5 sh' (encRec ⟨1, w, j⟩) (.bool true) (by decide) (by decide) h5 hS'.wf
+      (by simp [ev, ret1, GS.upd, σ5, encRec]) (by simp [ev, ret1])
+    have hk : ∀ i, i ∉ [266, 268, 269, 270, 271, 272, 273, 274, 267] → i ≠ 265 → σe i = SD σ' w j a i := by
+      intro i h1 h2; rw [hfe i h1]; simp [σ5, GS.upd, h2]
+    refine ⟨σe, ?_, fun i hi => ?_, ?_⟩
+    · rw [hk 204 (by decide) (by decide)]; simp [SD, GS.upd, hR]
+    · have : i ∉ [266, 268, 269, 270, 271, 272, 273, 274, 267] ∧ i ≠ 265 ∧ i ≠ 262 ∧ i ≠ 263 ∧ i ≠ 264 := by
+        simp only [Kp, LOG, BUDGET, ORC, FUEL] at hi; simp; omega
+      rw [hk i this.1 this.2.1]; simp [SD, GS.upd, this, hK i hi]
+    · have e1 : σe 262 = .int w := by rw [hk 262 (by decide) (by decide)]; simp [SD, GS.upd]
+      have e2 : σe 263 = .int j := by rw [hk 263 (by decide) (by decide)]; simp [SD, GS.upd]
+      have e3 : σe 264 = .int a := by rw [hk 264 (by decide) (by decide)]; simp [SD, GS.upd]
+      have e4 : σe 203 = .int pm := by
+        rw [hk 203 (by decide) (by decide)]; simp [SD, GS.upd]; rw [hK 203 (by simp [Kp])]; exact h203
+      have hd5 : ev (calls CoreOpt.prog (n + 2)) (.decl [265] (.mk 0 [(.lit (.int (1 : Int))), (.var 262), (.var 263)]))
+          (SD σ' w j a) = .ok (.v .unit, σ5) := by
+        simp [ev, seqL, seqV, ret1, need, bindAll, σ5, SD, GS.upd]
+      have hee' : seqS (calls CoreOpt.prog (n + 2)) (emitE 0 0 266 267 (.var 265) (.lit (.bool true)) 268 269 270 271 272 273 274)
+          σ5 (ev (calls CoreOpt.prog (n + 2)) (.lit .unit)) =
+          perform σe (rqPut 1 (.tag 0 [encRec ⟨1, w, j⟩, .bool true, .arr ((alist sh'.s).map .int)]))
+            (fun σ => .ok (.v .unit, σ)) := by rw [← hee, ev_blk]
+      have ht : ev (calls CoreOpt.prog (n + 2)) takeEmit (SD σ' w j a) =
+          perform σe (rqPut 1 (.tag 0 [encRec ⟨1, w, j⟩, .bool true, .arr ((alist sh'.s).map .int)]))
+            (fun σ => .ok (.v .unit, σ)) := by
+        rw [takeEmit, ev_inl, ev_blk, seqS_append, seqS_v hd5]
+        simp only [seqS]
+        rw [hee', inl_perform]
+      rw [show decide (w ≥ 0) = true from decide_eq_true hw0, seqV_ok]
+      simp only [need, asBool, ite_true]
+      rw [ev_blk]
+      simp only [seqS]
+      rw [ht, seqV_perform, seqV_perform]
+      simp only [encMsg, logged, hw0, ite_true]
+      apply perform_congr; intro b
+      have l1 : ∀ i, i ≠ LOG → i ≠ BUDGET → GS.upd (logs σe (rqPut 1 (.tag 0 [encRec ⟨1, w, j⟩, .bool true,
+          .arr ((alist sh'.s).map .int)]))) BUDGET (.int b) i = σe i := by
+        intro i h1 h2; rw [su_ne _ _ h2, logs_ne _ _ h1]
+      have hsp : ∀ τ : Store, τ 262 = .int w → τ 263 = .int j → τ 264 = .int a → τ 203 = .int pm →
+          ev (calls CoreOpt.prog (n + 2)) spawnS τ =
+            perform τ (rqSpawn 32 [.int w, .int j, .int a, .int pm]) (fun σ => .ok (.v (.int 0), σ)) := by
+        intro τ h1 h2 h3 h4; simp [spawnS, ev, seqL, seqV, ret1, effect, h1, h2, h3, h4]
+      rw [seqV_ok, hsp _ (by rw [l1 _ (by decide) (by decide), e1]) (by rw [l1 _ (by decide) (by decide), e2])
+        (by rw [l1 _ (by decide) (by decide), e3]) (by rw [l1 _ (by decide) (by decide), e4]),
+        seqV_perform, seqV_perform]
+      apply perform_congr; intro b'; rfl
+  · refine ⟨SD σ' w j a, by simp [SD, GS.upd, hR], fun i hi => ?_, ?_⟩
+    · have : i ≠ 262 ∧ i ≠ 263 ∧ i ≠ 264 := by simp only [Kp, LOG, BUDGET, ORC, FUEL] at hi; omega
+      simp [SD, GS.upd, this, hK i hi]
+    · simp [hw0, need, asBool, seqS, seqV, ev]
+
 
 end OptSup
