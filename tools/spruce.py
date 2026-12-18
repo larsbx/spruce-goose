@@ -633,8 +633,8 @@ REFINEMENT_MUTANTS = (
 )
 
 
-# Code mutants: a change to the Goose core, or to its translator, must break the
-# code-to-model proofs (CoreRefines, CoreDriver or Shell.lean) once the core is re-translated.
+# Code mutants: a change to the Goose core or shell, or to their translator, must break
+# the code-to-model proofs once both are re-translated.
 CORE_MUTANTS = (
     ("core-crash-forgets-job", "src/core.goose",
      "    s.slot[e.w] = Slot.Down;\n    s.job[j] = JobSt.Ready;\n", "    s.slot[e.w] = Slot.Down;\n"),
@@ -651,28 +651,39 @@ CORE_MUTANTS = (
     ("shell-pending-not-counted", "src/core.goose", "        sh.pending++;\n", ""),
     ("shell-finished-ignores-restarts", "src/core.goose",
      "all_done(sh.s) && sh.pending == 0", "all_done(sh.s)"),
+    # capacity and overflow: each is a real abort in the debug build
+    ("core-alpha-out-one-short", "src/core.goose",
+     "let K_MAX = 2 + MAXW + MAXJ;", "let K_MAX = 1 + MAXW + MAXJ;"),
+    ("core-jobs-past-capacity", "src/core.goose", "nj >= 1 && nj <= MAXJ", "nj >= 1 && nj <= MAXJ + 1"),
+    ("shell-pending-overflows", "src/core.goose",
+     "        sh.pending++;\n", "        sh.pending = sh.pending + 2147483647 - 2147483646;\n"),
+    # the threads: re-translated from shell.goose, each breaks System.lean
+    ("thread-outcome-from-wrong-worker", "src/shell.goose",
+     "kind: if ok { COMPLETE } else { CRASH }, w: w,", "kind: if ok { COMPLETE } else { CRASH }, w: 0,"),
 )
+
+PROOF_FILES = ("CoreRefines", "CoreDriver", "Shell", "Crash", "System", "Terminate")
 
 
 def core_caught(name: str, file: str, old: str, new: str, work: Path) -> bool:
-    """Re-translate the mutated core, or the core with the mutated translator, into a
-    copy of proof/; the code-to-model proof must then fail to build."""
+    """Re-translate the mutated core and shell, or both with the mutated translator,
+    into a copy of proof/; a code-to-model proof must then fail to build."""
     root = work / name
     shutil.rmtree(root, ignore_errors=True)
     shutil.copytree(ROOT / "proof", root / "proof")
+    shutil.copytree(ROOT / "src", root / "src")
     (root / file).parent.mkdir(parents=True, exist_ok=True)
     text = (ROOT / file).read_text()
     if text.count(old) != 1:
         raise RuntimeError(f"mutant anchor in {file} occurs {text.count(old)} times, expected 1")
     (root / file).write_text(text.replace(old, new))
-    core = root / file if file.startswith("src/") else ROOT / "src" / "core.goose"
     translator = root / file if file.startswith("tools/") else GOOSE2LEAN
-    lean, log = goose_translate(core, translator)
-    if lean is None:
-        return False
-    (root / "proof" / "Supervisor" / "Core.lean").write_text(lean)
+    for _, (lean, _log), dest in goose_translations(translator, root):
+        if lean is None:
+            return False
+        (root / "proof" / "Supervisor" / dest.name).write_text(lean)
     code, log = run(["lake", "build"], timeout=900, cwd=root / "proof")
-    return code != 0 and any(f"Supervisor/{m}.lean" in log for m in ("CoreRefines", "CoreDriver", "Shell"))
+    return code != 0 and any(f"Supervisor/{m}.lean" in log for m in PROOF_FILES)
 
 
 def refinement_caught(name: str, file: str, old: str, new: str, work: Path) -> bool:

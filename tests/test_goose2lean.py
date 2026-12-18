@@ -21,7 +21,16 @@ class Translate(unittest.TestCase):
     def test_reference_parameter_is_the_state(self):
         out = tr("fn bump(s: S&) -> bool { s.n++; true }", "bump")
         self.assertIn("def bump : StateT S Option Bool := do", out)
-        self.assertIn("set ({ s with n := (s.n + (1 : Int)) } : S)", out)
+        self.assertIn("← ckI 32 (s.n + (1 : Int))", out)
+        self.assertRegex(out, r"set \(\{ s with n := t\d+ \} : S\)")
+
+    def test_arithmetic_is_checked_at_its_width(self):
+        out = tr("struct L { v: i64, } fn g(l: L&) -> bool { l.v = (l.v + 2); true }", "L", "g")
+        self.assertIn("← ckI 64 (l.v + (2 : Int))", out)
+
+    def test_push_is_checked_against_capacity(self):
+        out = tr("fn p(s: S&) -> bool { s.a.push(3); true }", "p")
+        self.assertIn("← pushc (4 : Int) s.a (3 : Int)", out)
 
     def test_field_of_the_reference_is_a_callee_state(self):
         out = tr("struct W { s: S, k: i32, } fn bump(s: S&) -> bool { s.n++; true } "

@@ -89,9 +89,10 @@ the spec could not see it. Moving `Take` into the supervisor and making workers 
 removed that window by construction, with no change to the spec.
 3. **The trusted base** is the Goose compiler (~30k lines of C++, written largely by AI), gcc, and
    the Goose runtime's queues and threads. MBT and trace validation run the compiled binary, so they
-   test compiler and code together, on the paths they visit. The core's *source* is proved against
-   the model (see "The Goose core, proved"), through `tools/goose2lean.py` and its stated
-   semantics; its compiled code is not.
+   test compiler and code together, on the paths they visit. The whole program's *source* (core,
+   shell decisions, and the threads of `shell.goose`) is proved against the model (see "The live
+   system, from its code"), through `tools/goose2lean.py` and the runtime model `GooseRt.lean`; its
+   compiled code is not.
 4. **Coverage is bounded.** MBT covers the seeds it is given, at 30–60 steps on 2w×3j and 3w×5j.
    Trace validation covers whatever schedules the OS produced. Neither gives exhaustive coverage of
    the implementation's state space.
@@ -259,6 +260,10 @@ structured `violation` status and a nonempty trace, rather than accepting any no
 | `shell-crash-not-restarted` (`receive` names no worker to restart) | re-translated, `Shell.lean` fails |
 | `shell-pending-not-counted` (`receive` does not count the pending restart) | re-translated, `Shell.lean` fails |
 | `shell-finished-ignores-restarts` (the loop guard ignores pending restarts) | re-translated, `Shell.lean` fails |
+| `core-alpha-out-one-short` (`K_MAX` one less: `alpha`'s last push overflows `out`) | re-translated, `CoreDriver.lean` fails (`alpha_run`) |
+| `core-jobs-past-capacity` (`sup_new` admits `MAXJ + 1` jobs: the last push overflows `job`) | re-translated, `CoreRefines.lean` fails (`sup_new_eq`) |
+| `shell-pending-overflows` (`pending = pending + 2147483647 - 2147483646`: same value, `i32` overflow on the way) | re-translated, `Shell.lean` fails (`receive_spec`) |
+| `thread-outcome-from-wrong-worker` (`shell.goose`: the monitor reports worker 0) | `Threads.lean` re-translated, `System.lean` fails |
 | `outcome-from-wrong-worker` (shell) | live refusal: `Complete(0, j)` while worker 0 holds another job |
 | trace: state bit flipped, step dropped, probe answer flipped | Quint replay rejects each |
 | partial log: an outcome repeated, a crash after all work is done, an unknown worker | TLC finds no explaining behavior for any |
@@ -583,9 +588,8 @@ proved never to fire; in the live system they remain as a guard on what the proo
   The code-to-model mutants show that the proof depends on what they emit, not that they are
   right; the MBT byte equality between `lean_model` and Goose tests the same reading indirectly;
 - the compiler's parse (`--dump`), and everything after it: the C it emits, gcc, the runtime;
-- integer overflow, which is not modelled: `crashes` and `restarts` are `i32`, so the theorems
-  apply to runs with fewer than 2³¹ − 1 crashes. Array capacities (`..MAXW`, `..MAXJ`) are not
-  modelled either; `sup_new` asserts the sizes, and no later step changes a length.
+- since "Overflow and capacity" below, integer overflow and array capacity are modelled and
+  proved not to fire, but for one stated case: `crashes++` at 2³¹ − 1 (`core_never_aborts`).
 
 `CoreDriver.lean` covers the rest of the core, what the shell calls besides `step`:
 
@@ -599,8 +603,8 @@ proved never to fire; in the live system they remain as a guard on what the proo
 `next_take_eager` is the core half of the eager-dispatch obligation the liveness proof assumes
 (weak fairness of take): the shell loops on `next_take` until it proposes nothing, and by this
 theorem that is exactly when no take is enabled. The loop itself is the shell's, and stays
-checked on live traces. `alpha` pushes `2 + W + J` values; that this fits `out`'s capacity
-(`K_MAX`) follows from `sup_new`'s bounds but is not part of the model.
+checked on live traces. `alpha` pushes `2 + W + J` values onto `out`, of capacity
+`K_MAX = 2 + MAXW + MAXJ`; `alpha_run` proves they fit.
 
 ## The shell, proved
 
@@ -669,11 +673,11 @@ dispatch is `eager`, and "settled at the end" is `shell_settled`.
   The step relation lets any monitor do either, which covers both;
 - `main` queues every SUBMIT before it spawns the supervisor.
 
-**Trusted, for this layer:** `Step` is written by hand from `shell.goose`, not translated. Its
-match with the supervisor thread is argued by the comment on each constructor and tested by trace
-validation on every live run, fairness checks included. The probe path runs only in driven (MBT)
-mode, so it is outside the live system and stays tested by MBT. Integer overflow is not modelled
-here either (`pending` and the attempts are `i32`).
+**Trusted, for this layer**, when it was written: `Step` was written by hand from `shell.goose`.
+"The live system, from its code" below now proves it an abstraction of the translated threads,
+and discharges the environment assumptions above but the FIFO queue, which is the runtime model's.
+The probe path runs only in driven (MBT) mode, so it is outside the live system and stays tested
+by MBT.
 
 **Controls:** three mutants of the shell's decisions, each caught by `Shell.lean` once the core
 is re-translated:
@@ -681,9 +685,93 @@ is re-translated:
 - a restart that is not counted as pending (`shell-pending-not-counted`);
 - a loop guard that ignores pending restarts (`shell-finished-ignores-restarts`).
 
-The fairness mutants of the driver (`make controls`, above) still apply to `shell.goose` itself.
-They are caught by trace validation, not by the proof, because they change the driver and the
-step relation is its hand-written model.
+The fairness mutants of the driver (`make controls`, above) still apply to `shell.goose` itself,
+and are caught by trace validation. The proof does not see them: they change the supervisor's
+loop, whose translation the proof treats as given, while trace validation runs the binary.
+
+## The live system, from its code
+
+`tools/goose2lean.py` also translates the threads of `src/shell.goose` (`start`, `supervisor`,
+`monitor`; the worker inlined as an effect-free computation) into `Threads.lean`: each thread a
+machine whose program points are its effects (`qput`, `qget`, `thread_spawn`, return). The
+runtime is `GooseRt.Run`: threads interleave whole actions, each queue is a FIFO per message
+type, a spawned thread starts with copies of its arguments, and an abort outside a contained
+worker ends the program.
+
+`System.lean` proves that every run of that system is matched, step for step or by a stutter, by a
+run of `Live.Step`: a simulation `Corr` between a system configuration and an abstract one, with
+the supervisor's local variables, the queue's contents, the running monitors and the Logged
+output each related. `Step` is therefore no longer trusted: it is an abstraction of the
+translated code, and the shell's theorems carry over.
+
+`Crash.lean` proves the crash bound from the code. A worker aborts only when
+`poisoned(pm, job, attempt)`, which needs `attempt == 0`; the supervisor counts each job's crashes
+in `attempts`. Call a job *fresh* while its count is 0 and no CRASH for its worker is in flight,
+and `Ψ` the number of fresh jobs. Then `crashes + Ψ ≤ nj` is invariant: only a first-attempt crash
+changes `crashes`, and it lowers `Ψ` by one; no other step raises `Ψ`.
+
+| Theorem | Statement, for every `nw`, `nj` that `shell_new` accepts and `pm` in `i64` |
+|---|---|
+| `sys_safe` | no reachable configuration has aborted: no assert, bounds check, overflow, capacity check or refused event fires, in any interleaving |
+| `sys_refines` | the Logged queue (what `main` writes) is empty, or INIT, then a run the model accepts, then at most one more record |
+| `sys_settled` | once every thread has returned: the output is INIT, a model run, END; every job is done, every worker idle, no message left |
+| `sys_terminates` | `SStep` is well-founded from `sys0`: every run is finite |
+| `sys_no_infinite_run` | no infinite sequence of steps starts at `sys0` |
+| `sys_progress` | until every thread has returned, some thread can step: no deadlock |
+
+Termination is lexicographic: the abstract run is well-founded with `B = nj` crashes
+(`shell_terminates`), between abstract steps the threads take finitely many silent steps (a weight
+`ω` on program points), and before the supervisor starts, `start` takes finitely many (`bμ`).
+
+So the environment assumptions of "The shell, proved" are discharged. Each job crashes at most once
+(a theorem, not a budget); the monitor reports exactly its worker's outcome (translated); `main`
+queues every SUBMIT before the supervisor's first `qget` (translated). That a running monitor
+eventually acts needs no assumption either: its worker is an effect-free computation, so a
+monitor's step is always enabled.
+
+### Overflow and capacity
+
+The translator emits the checks Goose's debug build performs (the build uses `GS_DEBUG=1`):
+- signed `+`, `-`, `*` and every `as` cast go through `ckI w`, which aborts outside `[−2^(w−1), 2^(w−1))`;
+- `push` onto a limited array `T[..k]` goes through `pushc k`, which aborts when the array is full.
+
+Unsigned arithmetic, which wraps, is refused by the translator. Arithmetic on constants alone is
+left unchecked: the compiler folds it. So is the loop counter of `for i in n`: it is below `n`,
+itself a checked value.
+
+The proofs then show no check fires:
+- **core:** `WF` also bounds `crashes ≤ 2³¹ − 1`, `|slot| ≤ 16` and `|job| ≤ 64`. `restarts++`
+  fits because a down worker means `restarts < crashes`. The counts in `check` are at most 16. The
+  casts in `next_take` are below 64. `alpha`'s pushes total `2 + W + J ≤ K_MAX`, and `sup_new`'s
+  pushes are within `MAXW`, `MAXJ`. One check can fire: `crashes++` at 2³¹ − 1.
+  `core_never_aborts` now says exactly that: on a reachable state, `step` aborts only if the
+  crash counter is at its maximum;
+- **shell:** `Good` adds three facts. Every job's attempt count is at most `crashes`. Counted
+  crashes plus CRASH records in flight are at most the environment's crashes. Those fit an `i32`.
+  `pending = crashes − restarts` already held. Together they bound `attempts[j] + 1` and
+  `pending ± 1`;
+- **system:** the abstract crash step now requires `crashes < 2³¹ − 1`. `System.lean` discharges
+  it from `crashes + Ψ ≤ nj ≤ 64`, which is now part of the system invariant. `start`'s
+  `j as i32` is below `nj`. The worker's `pm − 1` is evaluated only when `pm > 0` (`&&` short-circuits),
+  and fits because `pm` is the `i64` the command line parses it into: the theorems take `pm ≤ 2⁶³ − 1` as a hypothesis, the one fact about the
+  arguments that `shell_new` does not check.
+
+**Trusted, for the whole program:**
+- `tools/goose2lean.py`: its reading of Goose's subset;
+- `GooseRt.lean`: interleaving at effects, FIFO queues, contained workers, and `ckI`/`pushc` as
+  the debug build's checks;
+- the compiler's parse, the C it emits, gcc and the runtime's implementation.
+
+The release build checks nothing: Goose permits the optimizer to assume no overflow occurs. The
+proof shows none does, so both builds agree on every reachable path. Runtime failures outside the
+language (stack exhaustion, guard pages) are outside the model.
+
+**Controls:** four mutants, each re-translated from source:
+- `alpha`'s buffer one short and `sup_new` admitting one job too many (capacity);
+- an increment through an overflowing intermediate (overflow);
+- a monitor reporting the wrong worker, re-translated through `shell.goose` (threads).
+
+Each breaks the proof in the file that covers it (table under "Controls").
 
 ## Next
 
@@ -707,8 +795,7 @@ stated semantics for the fragment. What remains is outside the model:
   So a disagreement between the translator's reading and the evaluator, on any state or step the
   15 seeds visit, fails `make proof`. Agreement with **Apalache and TLC**, which read the spec
   through its TLA+ translation, is not tested, only argued in the translator's header;
-- refinement from Goose to the model: proved for the whole functional core's source (`step`,
-  `check`, `alpha`, `next_take`, `all_done`, and the shell's decisions), through the stated
-  translator; and for the live system, through the hand-written step relation of the shell's
-  driver. The driver's match with that relation, and the compiled code, stay tested (MBT, trace
-  validation, and the Lean–Goose byte equality).
+- refinement from Goose to the model: proved for the whole program's source, the functional
+  core and the threads of `shell.goose`, with overflow and capacity checks, through the stated
+  translator and runtime model. The compiled code stays tested (MBT, trace validation, and the
+  Lean–Goose byte equality).
