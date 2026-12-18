@@ -1,4 +1,4 @@
-import Supervisor.System
+import Supervisor.Shell
 
 /-!
 # Each job crashes at most once
@@ -14,9 +14,9 @@ worker holding it is in flight. `crashes + #fresh ≤ J` is invariant: a crash t
 one fresh job stale, and no step makes a stale job fresh.
 -/
 
-namespace Supervisor.Sys
+namespace Supervisor.Live
 
-open GooseRt Threads Supervisor.CoreRefines Supervisor.Live
+open GooseRt Supervisor.CoreRefines
 
 -- ---- counting ---------------------------------------------------------------------
 
@@ -139,6 +139,25 @@ theorem att_getD_set {l : List Int} {i j : Nat} {v : Int} :
   simp only [List.getD_eq_getElem?_getD, List.getElem?_set]
   by_cases h : i = j <;> simp [h]
   by_cases hl : j < l.length <;> simp [hl, List.getElem?_eq_getElem, List.getElem?_eq_none]
+
+/-- Receiving an event changes no running monitor's attempt count: an accepted CRASH
+counts one for the job its worker held, and that worker has no monitor. -/
+theorem att_recv {nw nj : Int} {c : Cfg} (hG : Good nw nj c) {r : Core.Rec} {rest : List Core.Rec}
+    (hin : c.inbox = r :: rest) (hpr : r.kind < Wire.PROBE) {x : Int} {sh' : Core.Shell}
+    (hr : (Core.receive r).run c.sh = some ((true, x), sh')) :
+    ∀ m ∈ c.mons, sh'.attempts[m.2.toNat]? = c.sh.attempts[m.2.toNat]? := by
+  obtain ⟨hW, hI, -⟩ := greach hG.reach
+  obtain ⟨-, hml⟩ := head_alone hG hin
+  intro m hm
+  rcases receive_att c.sh hW hI hG.att r hpr hr with ⟨-, hkc, j0, hw0, hb0, hj0, hset⟩ | ⟨-, hsame⟩
+  · rw [hset, List.getElem?_set]
+    split
+    · rename_i he
+      obtain ⟨hw1, hj1, hb1⟩ := hG.mm m hm
+      have := holder_unique hI hb0 (he ▸ hb1)
+      exact absurd (by rw [key_crash hkc]; congr 1; omega) (hml m hm)
+    · rfl
+  · rw [hsame]
 
 /-- **No step but a crash lowers the potential's complement**: every other step keeps
 `J`, keeps the attempts non-negative and makes no stale job fresh; and it changes no
@@ -287,4 +306,4 @@ theorem psi_crash {nw nj : Int} {c : Cfg} (hG : Good nw nj c) {l₁ l₂ : List 
   · rw [Bool.eq_false_iff]; intro hf; rw [fresh_iff] at hf
     exact hf.2 ⟨_, List.mem_append_right _ (List.mem_singleton_self _), rfl, hw, hb⟩
 
-end Supervisor.Sys
+end Supervisor.Live
