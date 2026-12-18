@@ -10,3 +10,4 @@ import Supervisor.Shell
 import Supervisor.Threads
 import Supervisor.Crash
 import Supervisor.System
+import Supervisor.Terminate

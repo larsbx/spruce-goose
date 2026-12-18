@@ -454,7 +454,8 @@ THEOREMS = ("reachable_inv", "progress", "stuck_without_workers",
             "CoreRefines.next_take_eager", "CoreRefines.all_done_iff",
             "Live.shell_safe", "Live.shell_refines", "Live.shell_progress", "Live.shell_settled",
             "Live.shell_terminates", "Live.shell_infinite_runs_crash",
-            "Sys.sys_safe", "Sys.sys_refines", "Sys.sys_settled")
+            "Sys.sys_safe", "Sys.sys_refines", "Sys.sys_settled",
+            "Sys.sys_terminates", "Sys.sys_no_infinite_run", "Sys.sys_progress")
 STANDARD_AXIOMS = {"propext", "Classical.choice", "Quot.sound"}
 
 
