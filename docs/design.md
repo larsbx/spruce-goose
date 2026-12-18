@@ -826,10 +826,28 @@ standard axioms and are in the audit and the nanoda re-check.
 - `ast2lean.py`'s printing, and `GooseSem` as Goose's meaning for this subset;
 - code generation from that tree, gcc and the runtime.
 
-**Not covered:** the threads' bodies after optimization (`main`, supervisor, monitor, worker,
-`emit`, with `finished`, `sup_new` and `alpha` inlined into them), which the earlier layer proves
-from source. And the source tree (`src.json`) is not yet related to `Core.lean` directly: source
-≡ `Core` rests on `goose2lean.py`, as before.
+**The threads after optimization** (`OptThreads.lean`, `OptSup.lean`). `GooseRt.Run` sees a
+thread only through its requests: put, get, spawn, then exit or abort. So each thread is stated as
+an observation. Given the records it receives `O` and a budget `b` of requests, what does it
+request, in order, and how does it end? The optimized tree runs under `GooseSem`, whose effects
+log the request and halt when the budget or the messages run out. The theorems state that this
+log equals the `Threads` machine's (`mobs`), up to what an abort erases:
+
+| Theorem | Thread |
+|---|---|
+| `monitor_obs` | the monitor, with the worker run contained inside it |
+| `emit_call`, `alpha_ev` | `emit` and the inlined `alpha` |
+| `sup_obs` | the supervisor: the inlined `shell_new` (its bounds `assert` and three push loops), the INIT emit, the receive loop (`outer`), the dispatch loop (`inner`) and the END emit |
+
+`sup_obs` holds for any `O` whose records are not probes and that hold fewer than 2³¹ − 1 crashes,
+and for any budget below the loop bound `F`. The unbounded `loop`s run on fuel `F`, and a run
+that uses `b < F` requests never exhausts it.
+
+**Not covered:** `main`, which has `start` inlined along with argument parsing, `collect` and
+the trace file, so `start` stays the model's entry thread. Also not covered: lifting the
+per-thread equalities to `GooseRt.Run`, so that the `sys_*` theorems hold of the optimized
+threads (next). And the source tree (`src.json`) is not yet related to `Core.lean` directly:
+source ≡ `Core` still rests on `goose2lean.py`.
 
 **Controls:** each breaks `OptRefines.lean` or `OptCalls.lean`:
 - the printer reading `i32` as 16 bits, and `<` as `≤`;
@@ -863,6 +881,10 @@ stated semantics for the fragment. What remains is outside the model:
   translator and runtime model. The optimized core is proved against its translated source
   (above); code generation, gcc and the runtime stay tested (MBT, trace validation, and the
   Lean–Goose byte equality).
-- the optimized threads, and the optimized source tree against `Core.lean`: the semantics
-  `GooseSem` already covers the subset; proving `src.json ≡ Core` would retire `goose2lean.py`
-  from the trusted base.
+- the optimized threads are proved one at a time (`monitor_obs`, `sup_obs`). Next is lifting
+  them to `GooseRt.Run`: a runtime whose code threads act by their observed request. Every run of
+  it is then matched by a machine run with the same queues, so `sys_safe`, `sys_refines` and
+  `sys_settled` carry over. The supervisor's message hypotheses come from the machine system's
+  invariants: queue 0 carries only records, and the crash count is bounded;
+- the optimized source tree against `Core.lean`: `GooseSem` already covers the subset, and proving
+  `src.json ≡ Core` would retire `goose2lean.py` from the trusted base.
