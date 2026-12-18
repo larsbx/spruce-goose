@@ -450,7 +450,8 @@ THEOREMS = ("reachable_inv", "progress", "stuck_without_workers",
             "liveness", "stall_without_fairness", "livelock_without_crash_bound",
             "reach_iff", "quint_inv",
             "CoreRefines.core_refines", "CoreRefines.core_inv", "CoreRefines.core_never_aborts",
-            "CoreRefines.core_step")
+            "CoreRefines.core_step", "CoreRefines.core_alpha", "CoreRefines.next_take_accepted",
+            "CoreRefines.next_take_eager", "CoreRefines.all_done_iff")
 STANDARD_AXIOMS = {"propext", "Classical.choice", "Quot.sound"}
 
 
@@ -458,11 +459,10 @@ QNT2LEAN = ROOT / "tools" / "qnt2lean.py"
 QUINT_LEAN = ROOT / "proof" / "Supervisor" / "Quint.lean"
 GOOSE2LEAN = ROOT / "tools" / "goose2lean.py"
 CORE_LEAN = ROOT / "proof" / "Supervisor" / "Core.lean"
-# The core's declarations the proof is about, in source order; alpha and the
-# driver helpers (next_take, all_done) stay tested, not proved.
+# The core's declarations the proof is about, in source order.
 CORE_DECLS = ("MAXW", "MAXJ", "SUBMIT", "TAKE", "COMPLETE", "CRASH", "RESTART", "Rec", "Slot", "JobSt",
-              "Sup", "Ev", "held", "is_idle", "is_down", "has_w", "has_j", "apply", "decode", "step",
-              "check", "sup_new")
+              "Sup", "Ev", "held", "is_idle", "is_down", "has_w", "has_j", "next_take", "all_done",
+              "apply", "decode", "step", "check", "slot_code", "job_code", "alpha", "sup_new")
 
 
 def goose_translate(core: Path, translator: Path = GOOSE2LEAN) -> tuple[str | None, str]:
@@ -587,7 +587,8 @@ MUTANTS = (
 # Lean mutants, anchors in proof/ under the same exactly-once rule:
 #   "proof:<File>"  the model or a fairness assumption is wrong: `lake build` fails in that file;
 #   "audit"         a `sorry`: the build passes, the axiom audit and nanoda both refuse it;
-#   "lean"          α is wrong: the proofs still build, the Lean trace fails conformance.
+#   "lean"          the proofs still build, the Lean trace fails conformance. (A Lean α
+#                   mutant used to land here; since `alpha_spec` it fails in CoreDriver.lean.)
 LEAN_MUTANTS = (
     ("lean-crash-loses-job", "Supervisor/Model.lean",
      "some { s with ready := upd s.ready j true, slot := upd s.slot w .down,",
@@ -598,7 +599,7 @@ LEAN_MUTANTS = (
     ("lean-sorry", "Supervisor/Invariant.lean",
      "  | step e _ hs ih => exact apply_Inv ih hs", "  | step e _ hs ih => sorry", "audit"),
     ("lean-alpha-idle-down-swapped", "Supervisor/Wire.lean",
-     "| .idle => -1 | .down => -2", "| .idle => -2 | .down => -1", "lean"),
+     "| .idle => -1 | .down => -2", "| .idle => -2 | .down => -1", "proof:CoreDriver"),
 )
 
 
@@ -622,6 +623,10 @@ CORE_MUTANTS = (
      "assert(s.crashes - s.restarts == down);", "assert(s.crashes - s.restarts == down + 1);"),
     ("goose2lean-eager-and", "tools/goose2lean.py",
      "                if not s2:\n", "                if True:\n                    return s1 + s2, f\"({a} {op} {b})\"\n"),
+    ("core-next-take-any-live-worker", "src/core.goose",
+     "if is_idle(s.slot[i]) { w = i as i32; break; }", "if !is_down(s.slot[i]) { w = i as i32; break; }"),
+    ("core-alpha-counters-swapped", "src/core.goose",
+     "    out.push(s.crashes);\n    out.push(s.restarts);\n", "    out.push(s.restarts);\n    out.push(s.crashes);\n"),
 )
 
 
@@ -643,7 +648,7 @@ def core_caught(name: str, file: str, old: str, new: str, work: Path) -> bool:
         return False
     (root / "proof" / "Supervisor" / "Core.lean").write_text(lean)
     code, log = run(["lake", "build"], timeout=900, cwd=root / "proof")
-    return code != 0 and "Supervisor/CoreRefines.lean" in log
+    return code != 0 and ("Supervisor/CoreRefines.lean" in log or "Supervisor/CoreDriver.lean" in log)
 
 
 def refinement_caught(name: str, file: str, old: str, new: str, work: Path) -> bool:

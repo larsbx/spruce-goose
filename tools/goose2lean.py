@@ -15,7 +15,8 @@ Semantics (the translator's, stated once; the runtime is proof/Supervisor/GooseR
   `none` is an abort: a failed assert, an index out of bounds.
   integers -> Int (overflow is not modelled); bool -> Bool; T[..N] -> List T
   (the capacity N is not modelled); a[i] -> idx, a[i] = v -> setAt (both abort
-  out of bounds); x.len -> length; push -> append; ++ -> + 1.
+  out of bounds); x.len -> length; push -> append; clear -> []; ++ -> + 1.
+  A reference the body never writes is passed by value; at most one is written.
   && and || short-circuit; == / != on any type -> decide (=) / decide (≠).
   struct -> structure; enum -> inductive whose fielded variants carry a
   structure `E_V`; `f(e: E.V, ..)` overloads -> `f_V`, plus a dispatcher `f`.
@@ -232,10 +233,10 @@ class Parser:
             return ("bin", op, a, b)
         if k == "-":
             self.eat()
-            return ("neg", self.atom())
+            return ("neg", self.postfix(self.atom()))
         if k == "!":
             self.eat()
-            return ("not", self.atom())
+            return ("not", self.postfix(self.atom()))
         if k == "[":
             self.eat()
             return ("list", self.sep("]", self.expr))
@@ -296,6 +297,7 @@ class Tr:
             if d[0] == "fn":
                 self.fns[self.fname(d)] = d
         self.overloaded = {d[1] for d in self.fns.values() if self.variant_param(d)}
+        self.names_fn = {d[1]: d for d in self.fns.values()}
         self.n = 0
 
     @staticmethod
@@ -323,12 +325,45 @@ class Tr:
             return t
         raise Refused(f"type {t}")
 
-    @staticmethod
-    def ref_of(d):
+    def ref_of(self, d):
+        """The reference that is the state. With several references, the one the body
+        writes; the others are only read, so they are passed by value."""
         refs = [p for p, t in d[2] if isinstance(t, tuple) and t[0] == "ref"]
-        if len(refs) > 1:
-            raise Refused(f"{d[1]}: more than one reference parameter")
-        return refs[0] if refs else None
+        if len(refs) <= 1:
+            return refs[0] if refs else None
+        written = [r for r in refs if r in self.written(d[4])]
+        if len(written) != 1:
+            raise Refused(f"{d[1]}: {len(written)} written reference parameters, expected 1")
+        return written[0]
+
+    def written(self, body):
+        """Roots of assignment targets, increments, push/clear receivers, and arguments
+        passed to a callee's state reference."""
+        out = set()
+
+        def root(e):
+            while e[0] in ("field", "index"):
+                e = e[1]
+            return e[1] if e[0] == "name" else None
+
+        def walk(x):
+            if isinstance(x, tuple) and x:
+                if x[0] in ("assign", "incr"):
+                    out.add(root(x[1]))
+                if x[0] == "call" and x[1][0] == "field" and x[1][2] in ("push", "clear"):
+                    out.add(root(x[1][1]))
+                if x[0] == "call" and x[1][0] == "name" and x[1][1] in self.names_fn:
+                    d = self.names_fn[x[1][1]]
+                    for (p, t), a in zip(d[2], x[2]):
+                        if isinstance(t, tuple) and t[0] == "ref" and len([q for q, u in d[2] if isinstance(u, tuple) and u[0] == "ref"]) == 1:
+                            out.add(root(a))
+                for y in x:
+                    walk(y)
+            elif isinstance(x, list):
+                for y in x:
+                    walk(y)
+        walk(body)
+        return out
 
     # -- the type of an expression, as far as dispatch and loops need it
     def tyof(self, e, env):
@@ -569,6 +604,8 @@ class Tr:
                 return s + [f"unless {t} do failure"]
             if e[0] == "call" and e[1][0] == "field" and e[1][2] == "push":
                 return self.assign(e[1][1], ("push", e[1][1], e[2][0]), cx)
+            if e[0] == "call" and e[1][0] == "field" and e[1][2] == "clear" and not e[2]:
+                return self.assign(e[1][1], ("list", []), cx)
             if e[0] in ("if", "match"):
                 return self.control(e, cx, False)
             s, t = self.ex(e, cx)
@@ -699,9 +736,11 @@ class Tr:
         ref = self.ref_of(d)
         env = {p: t for p, t in params}
         ref_ty = next((t[1] for p, t in params if p == ref), None)
-        args = " ".join(f"({p} : {self.ty(t)})" for p, t in params if p != ref)
+        args = " ".join(f"({p} : {self.ty(t[1] if isinstance(t, tuple) and t[0] == 'ref' else t)})"
+                        for p, t in params if p != ref)
         r = "Unit" if not rets else self.ty(rets[0]) if len(rets) == 1 else "(" + " × ".join(self.ty(t) for t in rets) + ")"
-        m = f"StateT {self.ty(ref_ty)} Option {r}" if ref else f"Option {r}"
+        st = self.ty(ref_ty) if ref else None
+        m = f"StateT {f'({st})' if st and ' ' in st else st} Option {r}" if ref else f"Option {r}"
         cx = {"ref": ref, "ref_ty": ref_ty, "env": env}
         self.n = 0
         text = self.block(body, cx, True)

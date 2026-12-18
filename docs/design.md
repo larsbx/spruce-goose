@@ -249,10 +249,12 @@ structured `violation` status and a nonempty trace, rather than accepting any no
 | `spec-crash-drops-job` (`supervisor.qnt`: a crash no longer requeues) | re-translated, `Refinement.lean` fails |
 | `qnt2lean-exclude-as-union` (translator) | re-translated, `Refinement.lean` fails |
 | `lean-sorry` (the induction step of `reachable_inv` replaced by `sorry`) | axiom audit (`sorryAx`) and `nanoda`, each on its own |
-| `lean-alpha-idle-down-swapped` (Lean α) | the proofs still build; conformance fails |
+| `lean-alpha-idle-down-swapped` (Lean α) | `lake build` fails in `CoreDriver.lean`: the code's α is proved equal to the Lean α (`alpha_spec`) |
 | `core-crash-forgets-job` (`core.goose`: a crash no longer requeues) | re-translated, `CoreRefines.lean` fails |
 | `core-check-off-by-one` (`core.goose`: the accounting assert off by one) | re-translated, `CoreRefines.lean` fails (`check_ok`) |
 | `goose2lean-eager-and` (translator: `&&` evaluates both sides) | re-translated, `CoreRefines.lean` fails: an unguarded index can abort |
+| `core-next-take-any-live-worker` (`next_take` picks a busy worker too) | re-translated, `CoreDriver.lean` fails (`next_take_spec`) |
+| `core-alpha-counters-swapped` (`alpha` emits restarts before crashes) | re-translated, `CoreDriver.lean` fails (`alpha_spec`) |
 | `outcome-from-wrong-worker` (shell) | live refusal: `Complete(0, j)` while worker 0 holds another job |
 | trace: state bit flipped, step dropped, probe answer flipped | Quint replay rejects each |
 | partial log: an outcome repeated, a crash after all work is done, an unknown worker | TLC finds no explaining behavior for any |
@@ -527,7 +529,7 @@ rather than the model; the byte equality with Goose is the part that tests the i
   elaborator:
   - `leanchecker` replays every module in Lean's kernel;
   - `nanoda`, an independent kernel written in Rust and shipped in the pinned toolchain, checks the
-    exported closure of the twelve main theorems (3,105 declarations) with only the standard
+    exported closure of the sixteen main theorems (3,236 declarations) with only the standard
     axioms permitted, so a `sorry` fails there as well. `lean4lean`, also shipped, cannot read
     this Lean version's `.olean` files, so it is not used;
 - the wire codec in `Wire.lean`, which is not proved; conformance exercises it.
@@ -537,7 +539,7 @@ rather than the model; the byte equality with Goose is the part that tests the i
 - dropping restart from the fair events breaks the build in `Liveness.lean`;
 - a `sorry` in the induction step is caught by the audit and by `nanoda`, each on its own;
 - a spec mutant and a translator mutant each break `Refinement.lean`;
-- an α mutant leaves the proofs intact and fails conformance.
+- an α mutant now breaks `CoreDriver.lean`, since the code's α is proved equal to the Lean α.
 
 The toolchain comes from `tools/fetch_lean.sh`: a pinned release archive with its SHA-256 in
 `tools/lean-pin.json`, cached in CI on that pin.
@@ -581,8 +583,23 @@ proved never to fire; in the live system they remain as a guard on what the proo
   apply to runs with fewer than 2³¹ − 1 crashes. Array capacities (`..MAXW`, `..MAXJ`) are not
   modelled either; `sup_new` asserts the sizes, and no later step changes a length.
 
-**Not covered:** α itself (`alpha`), the driver helpers `next_take` and `all_done`, and the shell:
-threads, queues, probe copies and the monitors. Those stay tested by MBT and trace validation.
+`CoreDriver.lean` covers the rest of the core, what the shell calls besides `step`:
+
+| Theorem | Statement |
+|---|---|
+| `core_alpha` | on every reachable `g`, `alpha` leaves exactly `Wire.alpha (abs g)` in `out`, whatever it held: the code's α is the Lean α that `lean_model` emits and the Quint replay checks |
+| `next_take_accepted` | on every reachable `g`, a take `(w, j)` with `w ≥ 0` from `next_take` is accepted by `step`, so the shell's `abort("next_take proposed a disabled Take")` never fires |
+| `next_take_eager` | `next_take` returns `w < 0` only when the model enables no take at all |
+| `all_done_iff` | `all_done` returns true exactly when every job is done in the model |
+
+`next_take_eager` is the core half of the eager-dispatch obligation the liveness proof assumes
+(weak fairness of take): the shell loops on `next_take` until it proposes nothing, and by this
+theorem that is exactly when no take is enabled. The loop itself is the shell's, and stays
+checked on live traces. `alpha` pushes `2 + W + J` values; that this fits `out`'s capacity
+(`K_MAX`) follows from `sup_new`'s bounds but is not part of the model.
+
+**Not covered:** the shell: threads, queues, probe copies, the dispatch loop and the monitors.
+They stay tested by MBT and trace validation, as does everything after the compiler's parse.
 
 ## Next
 
@@ -606,6 +623,6 @@ stated semantics for the fragment. What remains is outside the model:
   So a disagreement between the translator's reading and the evaluator, on any state or step the
   15 seeds visit, fails `make proof`. Agreement with **Apalache and TLC**, which read the spec
   through its TLA+ translation, is not tested, only argued in the translator's header;
-- refinement from Goose to the model: proved for the functional core's source (`core_step`,
-  through the stated translator); the shell, α and the compiled code stay tested (MBT, trace
-  validation, and the Lean–Goose byte equality).
+- refinement from Goose to the model: proved for the whole functional core's source (`step`,
+  `check`, `alpha`, `next_take`, `all_done`), through the stated translator; the shell and the
+  compiled code stay tested (MBT, trace validation, and the Lean–Goose byte equality).
