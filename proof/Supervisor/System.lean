@@ -134,6 +134,21 @@ structure Corr (pm : Int) (p : Sys) (c : Cfg) : Prop where
   log : LogIs (p.queues 1) (INITr :: c.log ++ tail (supv p.threads))
   loc : Local pm c (supv p.threads)
 
+/-- How many silent steps a thread can still take before the abstraction moves: each
+step that leaves the abstract configuration as it is lowers this. -/
+def ωs : St → Nat
+  | .supervisor .p3 _ => 2
+  | .supervisor .p4 _ => 1
+  | .supervisor .p7 _ => 1
+  | .supervisor .p1 _ => 2
+  | .supervisor .p2 _ => 1
+  | .supervisor _ _ => 0
+  | .monitor .p0 _ => 0
+  | .monitor .p1 _ => 1
+  | .start _ _ => 1
+
+def ω (p : Sys) : Nat := (p.threads.map ωs).sum
+
 /-! ## Lists of threads -/
 
 theorem filter_mid (f : St → Bool) (l₁ l₂ : List St) (s : St) :
@@ -198,7 +213,7 @@ theorem push_eq {p : Sys} {q : Nat} {m : Msg} : p.push q m q = p.queues q ++ [m]
 theorem corr_monitor {nw nj pm : Int} {p p' : Sys} {c : Cfg} (hR : Live.Reach nw nj c) (hC : Corr pm p c)
     {l₁ l₂ : List St} {l : monitorL} (hs : p.threads = l₁ ++ St.monitor .p0 l :: l₂)
     (hA : After p p' l₁ l₂ (prog (.monitor .p0 l))) :
-    ∃ c', Live.Reach nw nj c' ∧ Corr pm p' c' := by
+    ∃ c', Live.Reach nw nj c' ∧ Corr pm p' c' ∧ (Live.Step c c' ∨ (c' = c ∧ ω p' < ω p)) := by
   rw [monitor_p0] at hA; simp only [After] at hA; subst hA
   have hsup : supv (l₁ ++ St.monitor .p1 { l with ok := contained (worker l.job l.attempt l.pm) } :: l₂) =
       supv p.threads := by rw [hs]; exact supv_other rfl rfl
@@ -217,16 +232,16 @@ theorem corr_monitor {nw nj pm : Int} {p p' : Sys} {c : Cfg} (hR : Live.Reach nw
     · exact Or.inr h
     · exact Or.inl (Or.inr (Or.inr h))
   -- the abstraction's step
-  obtain ⟨c', hr, hm, hi, hp, hsh, hl⟩ : ∃ c' : Cfg, Live.Reach nw nj c' ∧
+  obtain ⟨c', hr, hm, hi, hp, hsh, hl⟩ : ∃ c' : Cfg, Live.Step c c' ∧
       c'.mons = monsOf l₁ ++ (monsOf l₂ ++ pend (supv p.threads)) ∧ c'.inbox = c.inbox ++ [report l] ∧
       c'.pc = c.pc ∧ c'.sh = c.sh ∧ c'.log = c.log := by
     have hsplit : c.mons = monsOf l₁ ++ (l.w, l.job) :: (monsOf l₂ ++ pend (supv p.threads)) := by
       rw [← hC.mons, hmons]; simp
     unfold report
     cases hk : contained (worker l.job l.attempt l.pm)
-    · exact ⟨_, .step hR (.crash hsplit), rfl, rfl, rfl, rfl, rfl⟩
-    · exact ⟨_, .step hR (.complete hsplit), rfl, rfl, rfl, rfl, rfl⟩
-  refine ⟨c', hr, ⟨hC.ok, fun i hi2 => by dsimp only; rw [hq i (by omega)]; exact hC.other i hi2, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩⟩
+    · exact ⟨_, .crash hsplit, rfl, rfl, rfl, rfl, rfl⟩
+    · exact ⟨_, .complete hsplit, rfl, rfl, rfl, rfl, rfl⟩
+  refine ⟨c', .step hR hr, ⟨hC.ok, fun i hi2 => by dsimp only; rw [hq i (by omega)]; exact hC.other i hi2, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩, Or.inl hr⟩
   · intro t ht hst
     rcases hthreads t ht with h | h
     · exact hC.starts t h hst
@@ -391,7 +406,7 @@ theorem supv_spawned {l₁ l₂ : List St} (h1 : l₁.filter isSup = []) (h2 : l
 theorem corr_sup {nw nj pm : Int} {p p' : Sys} {c : Cfg} (hR : Live.Reach nw nj c) (hC : Corr pm p c)
     {l₁ l₂ : List St} {pc : supervisorPc} {l : supervisorL} (hs : p.threads = l₁ ++ .supervisor pc l :: l₂)
     (hA : After p p' l₁ l₂ (prog (.supervisor pc l))) :
-    ∃ c', Live.Reach nw nj c' ∧ Corr pm p' c' := by
+    ∃ c', Live.Reach nw nj c' ∧ Corr pm p' c' ∧ (Live.Step c c' ∨ (c' = c ∧ ω p' < ω p)) := by
   obtain ⟨h1, h2⟩ := sup_alone (hs ▸ hC.one)
   have hsv : supv p.threads = some (pc, l) := by rw [hs]; exact supv_at h1 h2 pc l
   have hloc := hC.loc; rw [hsv] at hloc
@@ -400,6 +415,11 @@ theorem corr_sup {nw nj pm : Int} {p p' : Sys} {c : Cfg} (hR : Live.Reach nw nj 
   have hlog := hC.log; rw [hsv] at hlog
   obtain ⟨hlive, hpm, hloc⟩ := hloc
   have hG := reach_good hR
+  have ωmv : ∀ {pc' : supervisorPc} {l' : supervisorL} {qs : Nat → List Msg},
+      p' = { p with threads := l₁ ++ .supervisor pc' l' :: l₂, queues := qs } →
+      ωs (.supervisor pc' l') < ωs (.supervisor pc l) → ω p' < ω p := by
+    intro pc' l' qs he hlt; subst he; simp only [ω, hs, List.map_append, List.map_cons, List.sum_append,
+      List.sum_cons]; omega
   -- the supervisor moves to `pc'` with locals `l'`, the queues being `qs`
   have mv : ∀ {c' : Cfg} {pc' : supervisorPc} {l' : supervisorL} {qs : Nat → List Msg},
       p' = { p with threads := l₁ ++ .supervisor pc' l' :: l₂, queues := qs } → (∀ i, 2 ≤ i → qs i = p.queues i) →
@@ -425,8 +445,9 @@ theorem corr_sup {nw nj pm : Int} {p p' : Sys} {c : Cfg} (hR : Live.Reach nw nj 
       cases b with
       | true =>
         simp only [hf, Option.bind_some, if_true, After] at hA
-        exact ⟨_, .step hR (.finish hpc (hsh ▸ hf)), mv hA (fun _ _ => rfl) (by simpa [front] using hq)
-          (by simpa [pend] using hm) (by simpa [tail] using hlog) ⟨hlive, hpm, rfl⟩⟩
+        have S := Live.Step.finish hpc (hsh ▸ hf)
+        exact ⟨_, .step hR S, mv hA (fun _ _ => rfl) (by simpa [front] using hq)
+          (by simpa [pend] using hm) (by simpa [tail] using hlog) ⟨hlive, hpm, rfl⟩, Or.inl S⟩
       | false =>
         simp only [hf, Option.bind_some, Bool.false_eq_true, if_false, After] at hA
         obtain ⟨m, rest, s', h0, hk, hA⟩ := hA
@@ -435,7 +456,8 @@ theorem corr_sup {nw nj pm : Int} {p p' : Sys} {c : Cfg} (hR : Live.Reach nw nj 
         | Rec r =>
           simp only [Option.some.injEq] at hk; subst hk
           refine ⟨c, hR, mv hA (fun i hi => by simp [Proc.pop]; omega) ?_ (by simpa [pend] using hm)
-            (by simpa [tail, Proc.pop] using hlog) ⟨hlive, hpm, hpc, hsh, hf⟩⟩
+            (by simpa [tail, Proc.pop] using hlog) ⟨hlive, hpm, hpc, hsh, hf⟩,
+            Or.inr ⟨rfl, ωmv hA (by simp [ωs])⟩⟩
           simp only [front, List.map_cons, List.map_nil, List.cons_append, List.nil_append, Proc.pop, if_true]
           simp only [front, List.map_nil, List.nil_append] at hq; rw [hq, h0]
   | p4 =>
@@ -459,7 +481,7 @@ theorem corr_sup {nw nj pm : Int} {p p' : Sys} {c : Cfg} (hR : Live.Reach nw nj 
       | true =>
         simp only [hr, Option.bind_some, After] at hA
         refine ⟨c, hR, mv hA (fun i hi => push_ne (by simp [Msg.q]; omega)) ?_ (by simpa [pend] using hm) ?_
-          ⟨hlive, hpm, hpc, hsh ▸ hf, hn6, hp8, hsh ▸ hr, rfl⟩⟩
+          ⟨hlive, hpm, hpc, hsh ▸ hf, hn6, hp8, hsh ▸ hr, rfl⟩, Or.inr ⟨rfl, ωmv hA (by simp [ωs])⟩⟩
         · simp [front, hin, Proc.push, Msg.q, hrest]
         · have := LogIs.snoc (by simpa [tail] using hlog) (logm l.r true sh'.s) rfl
           simpa [tail, Proc.push, Msg.q, logm] using this
@@ -472,7 +494,7 @@ theorem corr_sup {nw nj pm : Int} {p p' : Sys} {c : Cfg} (hR : Live.Reach nw nj 
       | cons r rest => simp [h] at hq; obtain ⟨rfl, hq⟩ := hq; exact ⟨rest, rfl, hq⟩
     rw [sup_p5 l hlive hok] at hA
     have hst := Live.Step.recv hpc hf hin hn6 hp8 hr
-    refine ⟨_, .step hR hst, ?_⟩
+    refine ⟨_, .step hR hst, ?_, Or.inl hst⟩
     by_cases h0 : 0 ≤ l.restart
     · simp only [h0, if_true, After] at hA
       refine mv hA (fun i hi => push_ne (by simp [Msg.q]; omega)) ?_ (by simpa [pend] using hm) ?_ ?_
@@ -493,14 +515,16 @@ theorem corr_sup {nw nj pm : Int} {p p' : Sys} {c : Cfg} (hR : Live.Reach nw nj 
       obtain ⟨⟨w, j, a⟩, sh'⟩ := x
       by_cases hw : 0 ≤ w
       · simp only [hd, Option.bind_some, hw, if_true, After] at hA
-        refine ⟨_, .step hR (.spawn hpc (hsh ▸ hd) hw), mv hA (fun i hi => push_ne (by simp [Msg.q]; omega)) ?_ ?_ ?_ ?_⟩
+        have S := Live.Step.spawn hpc (hsh ▸ hd) hw
+        refine ⟨_, .step hR S, mv hA (fun i hi => push_ne (by simp [Msg.q]; omega)) ?_ ?_ ?_ ?_, Or.inl S⟩
         · simpa [front, Proc.push, Msg.q] using hq
         · simp [pend]; simpa [pend] using hm
         · have := LogIs.snoc (by simpa [tail] using hlog) (logm ⟨Core.TAKE, w, j⟩ true sh'.s) rfl
           simpa [tail, Proc.push, Msg.q, logm] using this
         · exact ⟨hlive, hpm, hpc, rfl, hw⟩
       · simp only [hd, Option.bind_some, hw, if_false, After] at hA
-        refine ⟨_, .step hR (.idle hpc (hsh ▸ hd) (by omega)), mv hA (fun _ _ => rfl) ?_ ?_ ?_ ?_⟩
+        have S := Live.Step.idle hpc (hsh ▸ hd) (by omega)
+        refine ⟨_, .step hR S, mv hA (fun _ _ => rfl) ?_ ?_ ?_ ?_, Or.inl S⟩
         · simpa [front] using hq
         · simpa [pend] using hm
         · simpa [tail] using hlog
@@ -510,7 +534,8 @@ theorem corr_sup {nw nj pm : Int} {p p' : Sys} {c : Cfg} (hR : Live.Reach nw nj 
     rw [sup_p7 l] at hA; simp only [After] at hA; subst hA
     refine ⟨c, hR, corr_move hC hs (new := [.supervisor .p6 l])
       (extra := [.monitor .p0 { (default : monitorL) with w := l.w, job := l.j, attempt := l.a, pm := l.pm }])
-      (by simp) (Or.inr ⟨_, _, rfl⟩) (Or.inr ⟨_, rfl, hpm⟩) hC.ok (fun _ _ => rfl) ?_ ?_ ?_ ?_⟩
+      (by simp) (Or.inr ⟨_, _, rfl⟩) (Or.inr ⟨_, rfl, hpm⟩) hC.ok (fun _ _ => rfl) ?_ ?_ ?_ ?_,
+      Or.inr ⟨rfl, (by simp only [ω, hs, List.map_append, List.map_cons, List.map_nil, List.sum_append, List.sum_cons, List.sum_nil, ωs]; omega)⟩⟩
     all_goals simp only [List.append_assoc, List.cons_append, List.singleton_append]
     all_goals rw [supv_spawned h1 h2]
     · simpa [front] using hq
@@ -519,7 +544,8 @@ theorem corr_sup {nw nj pm : Int} {p p' : Sys} {c : Cfg} (hR : Live.Reach nw nj 
     · exact ⟨hlive, hpm, hpc, hsh⟩
   | p1 =>
     rw [sup_p1 l] at hA; simp only [After] at hA
-    refine ⟨c, hR, mv hA (fun i hi => push_ne (by simp [Msg.q]; omega)) ?_ ?_ ?_ ?_⟩
+    refine ⟨c, hR, mv hA (fun i hi => push_ne (by simp [Msg.q]; omega)) ?_ ?_ ?_ ?_,
+      Or.inr ⟨rfl, ωmv hA (by simp [ωs])⟩⟩
     · simpa [front, Proc.push, Msg.q] using hq
     · simpa [pend] using hm
     · have := LogIs.snoc (by simpa [tail] using hlog) (logm ENDr true l.sh.s) rfl
@@ -528,7 +554,7 @@ theorem corr_sup {nw nj pm : Int} {p p' : Sys} {c : Cfg} (hR : Live.Reach nw nj 
   | p2 =>
     rw [sup_p2 l] at hA; simp only [After] at hA; subst hA
     refine ⟨c, hR, corr_move hC hs (new := []) (extra := []) (by simp) (Or.inl rfl) (Or.inl rfl) hC.ok
-      (fun _ _ => rfl) ?_ ?_ ?_ ?_⟩
+      (fun _ _ => rfl) ?_ ?_ ?_ ?_, Or.inr ⟨rfl, (by simp only [ω, hs, List.map_append, List.map_cons, List.map_nil, List.sum_append, List.sum_cons, List.sum_nil, ωs]; omega)⟩⟩
     all_goals rw [supv_gone h1 h2]
     · simpa [front] using hq
     · simpa [pend, monsOf] using hm
@@ -652,24 +678,27 @@ theorem boot_step {nw nj pm : Int} (h0 : ∃ sh, Core.shell_new nw nj = some sh)
 /-! ## The live system -/
 
 theorem corr_step {nw nj pm : Int} {p p' : Sys} {c : Cfg} (hR : Live.Reach nw nj c) (hC : Corr pm p c)
-    (h : SStep p p') : ∃ c', Live.Reach nw nj c' ∧ Corr pm p' c' := by
+    (h : SStep p p') : ∃ c', Live.Reach nw nj c' ∧ Corr pm p' c' ∧ (Live.Step c c' ∨ (c' = c ∧ ω p' < ω p)) := by
   obtain ⟨l₁, s, l₂, -, hs, hA⟩ := step_cases h
   have hmem : s ∈ p.threads := by rw [hs]; simp
   cases s with
   | start pc ls =>
     obtain ⟨_, he⟩ := hC.starts _ hmem rfl; cases he
-    exact ⟨c, hR, corr_exit hC hs rfl rfl hA⟩
+    have hA' : p' = { p with threads := l₁ ++ l₂ } := hA
+    exact ⟨c, hR, corr_exit hC hs rfl rfl hA', Or.inr ⟨rfl, (by subst hA'; simp only [ω, hs, List.map_append, List.map_cons, List.map_nil, List.sum_append, List.sum_cons, List.sum_nil, ωs]; omega)⟩⟩
   | supervisor pc l => exact corr_sup hR hC hs hA
   | monitor pc l =>
     cases pc with
     | p0 => exact corr_monitor hR hC hs hA
-    | p1 => exact ⟨c, hR, corr_exit hC hs rfl rfl hA⟩
+    | p1 =>
+      have hA' : p' = { p with threads := l₁ ++ l₂ } := hA
+      exact ⟨c, hR, corr_exit hC hs rfl rfl hA', Or.inr ⟨rfl, (by subst hA'; simp only [ω, hs, List.map_append, List.map_cons, List.map_nil, List.sum_append, List.sum_cons, List.sum_nil, ωs]; omega)⟩⟩
 
 theorem inv_step {nw nj pm : Int} (h0 : ∃ sh, Core.shell_new nw nj = some sh) {p p' : Sys}
     (hI : Inv nw nj pm p) (h : SStep p p') : Inv nw nj pm p' := by
   rcases hI with ⟨hok, hB⟩ | ⟨c, hR, hC⟩
   · exact boot_step h0 hok hB h
-  · exact Or.inr (corr_step hR hC h)
+  · obtain ⟨c', hR', hC', -⟩ := corr_step hR hC h; exact Or.inr ⟨c', hR', hC'⟩
 
 theorem reach_inv {nw nj pm : Int} (h0 : ∃ sh, Core.shell_new nw nj = some sh) {p : Sys}
     (h : SReach nw nj pm p) : Inv nw nj pm p := by

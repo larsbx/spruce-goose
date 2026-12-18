@@ -216,7 +216,8 @@ theorem dispatch_att (sh : Core.Shell) (hW : WF sh.s) (hI : Inv (abs sh.s))
     exact ⟨rfl, fun _ => ⟨hj0, ha⟩⟩
 
 theorem shell_new_spec {nw nj : Int} {sh : Core.Shell} (h : Core.shell_new nw nj = some sh) :
-    Core.sup_new nw nj = some sh.s ∧ sh.attempts.length = sh.s.job.length ∧ sh.pending = 0 := by
+    Core.sup_new nw nj = some sh.s ∧ sh.attempts.length = sh.s.job.length ∧ sh.pending = 0 ∧
+      ∀ a ∈ sh.attempts, a = 0 := by
   simp only [Core.shell_new] at h
   cases hs : Core.sup_new nw nj with
   | none => simp [hs] at h
@@ -230,7 +231,7 @@ theorem shell_new_spec {nw nj : Int} {sh : Core.Shell} (h : Core.shell_new nw nj
     simp [hs, forIn_range_yield, hrep] at h
     subst h
     have hj : (sup0 nw.toNat nj.toNat).job.length = nj.toNat := by simp [sup0]
-    simp [hg, hj]
+    simp [hg, hj, List.mem_replicate]
 
 end Supervisor.CoreRefines
 
@@ -539,7 +540,7 @@ theorem count_submits (n : Nat) (k : Key) :
 
 theorem good_init {nw nj : Int} {sh : Core.Shell} (h : Core.shell_new nw nj = some sh) :
     Good nw nj (cfg0 nj sh) := by
-  obtain ⟨hs, ha, hp⟩ := shell_new_spec h
+  obtain ⟨hs, ha, hp, -⟩ := shell_new_spec h
   have hg := sup_new_some hs
   have hpos := sup_new_pos hs
   have habs : abs sh.s = init nw.toNat nj.toNat := by rw [hg, abs_sup0]
