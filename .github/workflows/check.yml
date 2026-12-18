@@ -39,7 +39,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ${{ github.workspace }}/../goose
-          key: goose-${{ runner.os }}-${{ hashFiles('tools/goose-pin.json', 'tools/build_goose.sh') }}
+          key: goose-${{ runner.os }}-${{ hashFiles('tools/goose-pin.json', 'tools/build_goose.sh', 'tools/goose-patches/**') }}
 
       - name: Build pinned Goose compiler
         if: steps.goose.outputs.cache-hit != 'true'

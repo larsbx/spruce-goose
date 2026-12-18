@@ -270,6 +270,7 @@ structured `violation` status and a nonempty trace, rather than accepting any no
 | liveness (`make live`): each fairness condition dropped, none at all, model crash drops the job | TLC finds a violating behavior for each |
 | shell fairness: dispatch deferred after a Complete, RESTART never sent (the books closed without it) | live replay fails while the safety replay passes |
 | partial-log reduction: outcome logs of unconstrained, non-canonical model behaviors | each must be *accepted* |
+| optimized core: printer reads `i32` as 16 bits, or `<` as `≤`; core forgets a crashed job; `sorry` in `receive_ok` | `OptRefines.lean` / `OptCalls.lean` fail to build; the `sorry` is refused by the axiom audit and nanoda |
 
 A mutant's anchor text must occur exactly once. Otherwise a refactor could silently turn a mutant
 back into the unmutated program.
@@ -773,6 +774,68 @@ language (stack exhaustion, guard pages) are outside the model.
 
 Each breaks the proof in the file that covers it (table under "Controls").
 
+## The optimized core, proved
+
+The proofs above read Goose source as the compiler parses it. The C that gets compiled comes
+from a different tree: the one the optimizer (inlining, constant folding, tail recursion,
+reassociation, loop shaping) and bounds-check elimination leave behind. This layer proves that
+tree, for the core's six specializations that code generation emits on their own in the live
+`-O2` build (`decode`, `apply` and its five per-event specializations, `check`, `next_take`,
+`receive`, `dispatch`).
+
+**The AST.** `tools/goose-patches/ast-json.patch` (hash-pinned in `tools/goose-pin.json`,
+applied by `tools/build_goose.sh`) adds `goose --ast-json PREFIX`. It writes the typed tree as
+JSON before the optimizer (`PREFIX.src.json`) and after BCE (`PREFIX.opt.json`, live
+specializations only). Each index carries BCE's verdict (`nobc`), each node its resolved type,
+each call its specialization id or dispatch table. `tools/ast2lean.py` prints the optimized tree
+as `GS.E` terms (`proof/Supervisor/CoreOpt.lean`, generated; `make proof` fails if stale). It
+refuses anything outside the subset below rather than guess.
+
+**The semantics** (`proof/Supervisor/GooseSem.lean`): a deep embedding with a big-step
+interpreter.
+- Values are untyped (`int`, `bool`, `unit`, tuples, tagged variants, references into a flat
+  store `Nat → V`). Calls share the store; parameters are bound by id.
+- Arithmetic of width w is the debug build's check: a result outside `[−2^(w−1), 2^(w−1))` aborts.
+- An index with its check kept aborts when out of range. One BCE elided is **undefined
+  behaviour** (`.ub`), a distinct fault, so a proof that no `.ub` arises is a proof that every
+  elision was sound.
+- Calls are fuel-indexed; `forN k` iterates `0 … k−1`; `return`, `break` and `continue` are
+  control outcomes, not exceptions.
+
+**Theorems** (`OptRefines.lean`, `OptCalls.lean`). On every state with `WF ∧ Inv`, which the
+earlier layers show every reachable state has, each specialization run on the encoded shell
+returns exactly what the translated source returns, leaves the encoded shell exactly as the
+source's state monad does, touches nothing outside its own frame, and never faults (no abort,
+no `.ub`):
+
+| Theorem | Specialization |
+|---|---|
+| `decode_ok` | `decode` |
+| `apply_submit`, `apply_take`, `apply_complete`, `apply_crash`, `apply_restart` | `apply`, per event |
+| `check_ok'` | `check`, including the elided `job[j]` index |
+| `next_take_ok` | `next_take`: both find-first loops, elided indices included |
+| `receive_ok` | `receive`, through decode, apply, check and the crash bookkeeping |
+| `dispatch_ok` | `dispatch`, through `next_take` and the `step` it inlines |
+
+Calls compose through summaries (`Does`): a callee's effect as a closed-form store, so a caller's
+proof uses its callee's theorem instead of re-running it. All ten theorems use only Lean's
+standard axioms and are in the audit and the nanoda re-check.
+
+**Trusted, for this layer:**
+- the patch's dump: that the JSON is the tree code generation then reads;
+- `ast2lean.py`'s printing, and `GooseSem` as Goose's meaning for this subset;
+- code generation from that tree, gcc and the runtime.
+
+**Not covered:** the threads' bodies after optimization (`main`, supervisor, monitor, worker,
+`emit`, with `finished`, `sup_new` and `alpha` inlined into them), which the earlier layer proves
+from source. And the source tree (`src.json`) is not yet related to `Core.lean` directly: source
+≡ `Core` rests on `goose2lean.py`, as before.
+
+**Controls:** each breaks `OptRefines.lean` or `OptCalls.lean`:
+- the printer reading `i32` as 16 bits, and `<` as `≤`;
+- the core forgetting a crashed job, now also re-translated through the optimizer;
+- a `sorry` in `receive_ok`, refused by the axiom audit and by nanoda.
+
 ## Next
 
 The earlier lists are done: ownership at dispatch (assumption 1), targeted coverage,
@@ -797,5 +860,9 @@ stated semantics for the fragment. What remains is outside the model:
   through its TLA+ translation, is not tested, only argued in the translator's header;
 - refinement from Goose to the model: proved for the whole program's source, the functional
   core and the threads of `shell.goose`, with overflow and capacity checks, through the stated
-  translator and runtime model. The compiled code stays tested (MBT, trace validation, and the
+  translator and runtime model. The optimized core is proved against its translated source
+  (above); code generation, gcc and the runtime stay tested (MBT, trace validation, and the
   Lean–Goose byte equality).
+- the optimized threads, and the optimized source tree against `Core.lean`: the semantics
+  `GooseSem` already covers the subset; proving `src.json ≡ Core` would retire `goose2lean.py`
+  from the trusted base.

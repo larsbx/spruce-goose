@@ -1,0 +1,326 @@
+diff --git a/src/ast_json.h b/src/ast_json.h
+new file mode 100644
+index 00000000..2fe5cbcc
+--- /dev/null
++++ b/src/ast_json.h
+@@ -0,0 +1,266 @@
++// The checked program as JSON (--ast-json): every specialization of the
++// program's own files, as the pass that follows the dump sees it. Taken after
++// typecheck, and again after the optimizer and BCE, which is the tree codegen
++// emits. Each node carries its kind, its value type and exactly the fields its
++// meaning depends on; a node kind outside that list is written as
++// {"k":"unsupported:<kind>"}, so a reader can refuse what it does not model.
++
++#pragma once
++
++namespace goose {
++
++inline const char *NodeKindName(NodeKind k) {
++    static const char *names[] = {
++        "IntLit", "FltLit", "BoolLit", "StrLit", "Ident", "ArrayLit", "StructLit", "Unary",
++        "Binary", "Dot", "Call", "Index", "SliceExpr", "AsCast", "NullLit", "SelfRef",
++        "RangeExpr", "Block", "IfExpr", "MatchExpr", "EarlyBlock", "While", "LoopExpr",
++        "ForLoop", "ConstFor", "ConstIf", "ConstQuery", "Return", "Break", "Continue", "Defer",
++        "FunVal", "VarDecl", "Assign", "IncDec", "InlineBlock", "FnDecl", "StructDecl",
++        "EnumDecl", "AliasDecl",
++    };
++    static_assert(sizeof(names) / sizeof(names[0]) == NK_AliasDecl + 1);
++    return names[k];
++}
++
++struct AstJson {
++    Ast &ast;
++    string &s;
++    unordered_map<const VarDef *, int> vids;
++    vector<const VarDef *> vars;
++
++    AstJson(Ast &_ast, string &_s) : ast(_ast), s(_s) {}
++
++    void Str(string_view v) {
++        s += '"';
++        for (unsigned char c : v) {
++            if (c == '"' || c == '\\') { s += '\\'; s += (char)c; }
++            else if (c < 0x20) { char b[8]; snprintf(b, sizeof b, "\\u%04x", c); s += b; }
++            else s += (char)c;
++        }
++        s += '"';
++    }
++    void Key(const char *k) { s += ','; Str(k); s += ':'; }
++    void Int(int64_t v) { s += std::to_string(v); }
++    void Bool(bool b) { s += b ? "true" : "false"; }
++    void Type(const TypeExpr *t) {
++        if (!t) { s += "null"; return; }
++        string d;
++        t->Dump(d);
++        Str(d);
++    }
++    int Var(const VarDef *v) {
++        auto [it, fresh] = vids.emplace(v, (int)vars.size());
++        if (fresh) vars.push_back(v);
++        return it->second;
++    }
++    void VarRef(const VarDef *v) { if (v) Int(Var(v)); else s += "null"; }
++    void Spec(const FnSpec *f) { if (f) Int(f->id); else s += "null"; }
++    template<typename T, typename F> void List(const vector<T> &xs, F f) {
++        s += '[';
++        for (size_t i = 0; i < xs.size(); i++) { if (i) s += ','; f(xs[i]); }
++        s += ']';
++    }
++    void Nodes(const vector<Node *> &ns) { List(ns, [&](Node *n) { N(n); }); }
++    // A variant's tag: its position in the enum that declares it.
++    int VariantIdx(const SVariant *v) {
++        for (auto en : ast.enums)
++            if (v >= en->variants.data() && v < en->variants.data() + en->variants.size())
++                return en->VariantIndex(v);
++        return -1;
++    }
++
++    void N(const Node *n) {
++        if (!n) { s += "null"; return; }
++        s += "{\"k\":";
++        Str(NodeKindName(n->nkind));
++        Key("t"); Type(n->exprtype);
++        switch (n->nkind) {
++            case NK_IntLit: {
++                auto x = static_cast<const IntLit *>(n);
++                Key("v"); Int(x->val); Key("uns"); Bool(x->uns);
++                break;
++            }
++            case NK_BoolLit: Key("v"); Bool(static_cast<const BoolLit *>(n)->val); break;
++            case NK_StrLit: Key("v"); Str(static_cast<const StrLit *>(n)->val); break;
++            case NK_Ident: {
++                auto x = static_cast<const Ident *>(n);
++                Key("var"); VarRef(x->vdef);
++                Key("fn"); if (x->fnref) Str(x->fnref->qname); else s += "null";
++                break;
++            }
++            case NK_Unary: {
++                auto x = static_cast<const Unary *>(n);
++                Key("op"); Str(TName(x->op)); Key("synth"); Bool(x->synth);
++                Key("a"); N(x->child);
++                break;
++            }
++            case NK_Binary: {
++                auto x = static_cast<const Binary *>(n);
++                Key("op"); Str(TName(x->op)); Key("a"); N(x->left); Key("b"); N(x->right);
++                break;
++            }
++            case NK_Dot: {
++                auto x = static_cast<const Dot *>(n);
++                Key("obj"); N(x->obj); Key("name"); Str(x->name);
++                Key("field"); Int(x->fieldidx);
++                Key("member"); if (x->member >= 0) Str(builtindefs[x->member].name); else s += "null";
++                Key("variant"); Int(x->variantconst ? VariantIdx(x->variantconst) : -1);
++                break;
++            }
++            case NK_Call: {
++                auto x = static_cast<const Call *>(n);
++                Key("builtin"); if (x->builtin >= 0) Str(builtindefs[x->builtin].name); else s += "null";
++                Key("spec"); Spec(x->spec);
++                Key("dispatch"); List(x->dispatch, [&](FnSpec *f) { Spec(f); });
++                Key("dispatcharg"); Int(x->dispatcharg);
++                Key("fnval"); Bool(x->fvbody != nullptr);
++                Key("args"); Nodes(x->ArgNodes());
++                break;
++            }
++            case NK_Index: {
++                auto x = static_cast<const Index *>(n);
++                Key("obj"); N(x->obj); Key("idx"); N(x->idx); Key("nobc"); Bool(x->nobc);
++                break;
++            }
++            case NK_AsCast: {
++                auto x = static_cast<const AsCast *>(n);
++                Key("a"); N(x->child); Key("to"); Type(x->totype ? x->totype : x->type);
++                Key("unchecked"); Bool(x->unchecked); Key("nobc"); Bool(x->nobc);
++                break;
++            }
++            case NK_RangeExpr: {
++                auto x = static_cast<const RangeExpr *>(n);
++                Key("lo"); N(x->lo); Key("hi"); N(x->hi);
++                break;
++            }
++            case NK_Block: {
++                auto x = static_cast<const Block *>(n);
++                Key("stmts"); Nodes(x->stmts); Key("tail"); N(x->tail);
++                break;
++            }
++            case NK_IfExpr: {
++                auto x = static_cast<const IfExpr *>(n);
++                Key("cond"); N(x->cond); Key("then"); N(x->thenb); Key("else"); N(x->elseb);
++                break;
++            }
++            case NK_MatchExpr: {
++                auto x = static_cast<const MatchExpr *>(n);
++                Key("scrut"); N(x->scrutinee);
++                Key("arms"); List(x->arms, [&](const MatchArm &a) {
++                    s += "{\"wild\":"; Bool(a.pat.kind == P_WILDCARD);
++                    Key("variants"); List(a.variants, [&](SVariant *v) {
++                        Int(VariantIdx(v)); });
++                    Key("ranges"); List(a.ranges, [&](const ArmRange &r) {
++                        s += '['; Int(r.lo); s += ','; Int(r.hi); s += ']'; });
++                    Key("binder"); VarRef(a.binder); Key("byref"); Bool(a.pat.byref);
++                    Key("body"); N(a.body);
++                    s += '}';
++                });
++                break;
++            }
++            case NK_ForLoop: {
++                auto x = static_cast<const ForLoop *>(n);
++                Key("byref"); Bool(x->byref); Key("var"); VarRef(x->vdef);
++                Key("ivar"); VarRef(x->idxdef); Key("iterkind"); Int(x->iterkind);
++                Key("iter"); N(x->iter); Key("body"); N(x->body);
++                break;
++            }
++            case NK_Return: {
++                auto x = static_cast<const Return *>(n);
++                Key("vals"); Nodes(x->vals); Key("target"); Spec(x->targetspec);
++                Key("from"); Bool(!x->from.empty());
++                break;
++            }
++            case NK_Break: Key("val"); N(static_cast<const Break *>(n)->val); break;
++            case NK_Continue: break;
++            case NK_VarDecl: {
++                auto x = static_cast<const VarDecl *>(n);
++                Key("isvar"); Bool(x->isvar); Key("byref"); Bool(x->byref);
++                Key("inline_arg"); Bool(x->inline_arg);
++                Key("defs"); List(x->defs, [&](VarDef *v) { VarRef(v); });
++                Key("inits"); Nodes(x->inits);
++                break;
++            }
++            case NK_Assign: {
++                auto x = static_cast<const Assign *>(n);
++                Key("op"); Str(TName(x->op)); Key("pointee"); Bool(x->pointee);
++                Key("lval"); N(x->lval); Key("rhs"); N(x->rhs);
++                break;
++            }
++            case NK_IncDec: {
++                auto x = static_cast<const IncDec *>(n);
++                Key("op"); Str(TName(x->op)); Key("lval"); N(x->lval);
++                break;
++            }
++            case NK_InlineBlock: {
++                auto x = static_cast<const InlineBlock *>(n);
++                Key("spec"); Spec(x->spec); Key("fn"); Str(x->sf->qname);
++                Key("body"); N(x->body);
++                break;
++            }
++            case NK_StructLit: {
++                auto x = static_cast<const StructLit *>(n);
++                Key("variant"); Int(x->variant ? VariantIdx(x->variant) : -1);
++                Key("defaultall"); Bool(x->defaultall);
++                Key("fields"); List(x->fieldindices, [&](int i) { Int(i); });
++                Key("inits"); List(x->inits, [&](const FieldInit &f) { N(f.val); });
++                break;
++            }
++            case NK_ArrayLit: {
++                auto x = static_cast<const ArrayLit *>(n);
++                Key("elems"); Nodes(x->elems); Key("fill"); N(x->fillval);
++                Key("count"); N(x->fillcount); Key("cap"); N(x->capexpr);
++                break;
++            }
++            default:
++                Key("unsupported"); Bool(true);
++                break;
++        }
++        s += '}';
++    }
++
++    // Specializations declared in the program's own files; after the
++    // optimizer, only the live ones (codegen emits no others).
++    void Program(const char *stage, bool liveonly) {
++        s += "{\"format\":\"goose-ast-json-v1\",\"stage\":";
++        Str(stage);
++        Key("specs");
++        vector<FnSpec *> specs;
++        for (auto sp : ast.fnspecs)
++            if (sp->sf && !ast.StdlibFile(sp->sf->line.fileidx) && (!liveonly || sp->live))
++                specs.push_back(sp);
++        List(specs, [&](FnSpec *sp) {
++            s += "{\"id\":"; Int(sp->id);
++            Key("name"); Str(sp->sf->qname);
++            Key("file"); Str(ast.sources[sp->sf->line.fileidx].first);
++            Key("params"); List(sp->params, [&](VarDef *v) { VarRef(v); });
++            Key("rets"); List(sp->rets, [&](TypeExpr *t) { Type(t); });
++            Key("body"); N(sp->body);
++            s += '}';
++        });
++        Key("vars");
++        // Every VarDef the bodies named, in first-use order (N numbers them).
++        s += '[';
++        for (size_t i = 0; i < vars.size(); i++) {
++            auto v = vars[i];
++            if (i) s += ',';
++            s += "{\"id\":"; Int((int64_t)i);
++            Key("name"); Str(v->name); Key("type"); Type(v->type);
++            Key("isvar"); Bool(v->isvar); Key("isparam"); Bool(v->isparam);
++            Key("isglobal"); Bool(v->isglobal);
++            s += '}';
++        }
++        s += "]}\n";
++    }
++};
++
++inline void WriteAstJson(Ast &ast, const string &path, const char *stage, bool liveonly) {
++    string s;
++    AstJson(ast, s).Program(stage, liveonly);
++    auto f = fopen(path.c_str(), "wb");
++    if (!f) throw CompileError { cat("cannot write ", path) };
++    fwrite(s.data(), 1, s.size(), f);
++    fclose(f);
++}
++
++}  // namespace goose
+diff --git a/src/main.cpp b/src/main.cpp
+index ddd3223b..fe596abd 100644
+--- a/src/main.cpp
++++ b/src/main.cpp
+@@ -27,6 +27,7 @@
+ #include "optimize_loops.h"
+ #include "optimize_reassoc.h"
+ #include "bce.h"
++#include "ast_json.h"
+ #include "codegen.h"
+ #include "codegen_types.h"
+ #include "codegen_frames.h"
+@@ -942,6 +943,9 @@ Options:
+                         `)", MULTIMARK, R"( <code> <file>`.
+                         A % in -o stands for each file's name.
+   --bce-test            Verify the `// bce:elide` and `// bce:keep` annotations.
++  --ast-json prefix     Write the checked program's specializations as JSON to
++                        prefix.src.json, and as codegen receives them, after
++                        the optimizer and BCE, to prefix.opt.json.
+   --unsafe-no-rf-check  Leave out the checks after calls that a `return ...
+                         from` can pass through: unsound, for pricing them only.
+   --gen-runtime-header  Regenerate src/runtime_inline.h from src/runtime/.
+@@ -1394,6 +1398,7 @@ int Main(int argc, char **argv) {
+     if (verb == "lsp") return RunLsp(exe, vector<string>(argv + firstarg, argv + argc));
+     if (verb == "format") return RunFormat(vector<string>(argv + firstarg, argv + argc));
+     string outname, headername, stdlibdir, shaderfile, shadersource, dumpfile;
++    string astjson;   // --ast-json prefix: <prefix>.src.json, <prefix>.opt.json
+     auto dump = false, dumpdocs = false, tokens = false, parseonly = false, specs = false;
+     auto nocgen = false;
+     auto roundtrip = false, multitest = false;
+@@ -1421,6 +1426,7 @@ int Main(int argc, char **argv) {
+         else if (arg == "--roundtrip") roundtrip = true;
+         else if (arg == "--dump-file" && i + 1 < argc) dumpfile = argv[++i];
+         else if (arg == "--specs") specs = true;
++        else if (arg == "--ast-json" && i + 1 < argc) astjson = argv[++i];
+         else if (arg == "--stacks") stacks = true;
+         else if (arg == "--stack-reserve" && i + 1 < argc) {
+             uint64_t size;
+@@ -1687,6 +1693,7 @@ int Main(int argc, char **argv) {
+         TypeCheckProgram(ast, library, nocgen);
+         // The checker reported the errors it went on past, root by root.
+         if (!ast.errors.empty()) return 1;
++        if (!astjson.empty()) WriteAstJson(ast, astjson + ".src.json", "checked", false);
+         Optimizer opt(ast, optlevel);
+         if (specs) {
+             string s;
+@@ -1728,6 +1735,7 @@ int Main(int argc, char **argv) {
+             }
+             fprintf(msgs, "bce-test: all annotations verified\n");
+         }
++        if (!astjson.empty()) WriteAstJson(ast, astjson + ".opt.json", "optimized", true);
+         // --stacks needs the generated program's bounds, so --check runs
+         // the backend for them and writes nothing.
+         if (nocgen && !stacks) return 0;

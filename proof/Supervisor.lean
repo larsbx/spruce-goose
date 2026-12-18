@@ -11,3 +11,7 @@ import Supervisor.Threads
 import Supervisor.Crash
 import Supervisor.System
 import Supervisor.Terminate
+import Supervisor.GooseSem
+import Supervisor.CoreOpt
+import Supervisor.OptRefines
+import Supervisor.OptCalls
