@@ -6,3 +6,14 @@ import Supervisor.Refinement
 import Supervisor.Wire
 import Supervisor.CoreRefines
 import Supervisor.CoreDriver
+import Supervisor.Shell
+import Supervisor.Threads
+import Supervisor.Crash
+import Supervisor.System
+import Supervisor.Terminate
+import Supervisor.GooseSem
+import Supervisor.CoreOpt
+import Supervisor.OptRefines
+import Supervisor.OptCalls
+import Supervisor.OptThreads
+import Supervisor.OptSup

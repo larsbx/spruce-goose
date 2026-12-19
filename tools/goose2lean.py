@@ -11,11 +11,14 @@ named declarations are translated; the rest of the dump (std) is skipped.
 Semantics (the translator's, stated once; the runtime is proof/Supervisor/GooseRt.lean):
   a function with a by-reference parameter `x: T&` is a computation in
   `StateT T Option` (the reference is the state; a call passes it through, so
-  the argument must be that same reference); any other function is in `Option`.
+  the argument must be that same reference, or one of its fields, which the
+  call runs on and writes back); any other function is in `Option`.
   `none` is an abort: a failed assert, an index out of bounds.
-  integers -> Int (overflow is not modelled); bool -> Bool; T[..N] -> List T
-  (the capacity N is not modelled); a[i] -> idx, a[i] = v -> setAt (both abort
-  out of bounds); x.len -> length; push -> append; clear -> []; ++ -> + 1.
+  integers -> Int, every signed + - * and `as` checked at its width (`ckI w`:
+  a debug build aborts on overflow, and so does the model); bool -> Bool;
+  T[..N] -> List T, push -> `pushc N` (aborts at capacity); a[i] -> idx,
+  a[i] = v -> setAt (both abort out of bounds); x.len -> length; clear -> [];
+  ++ -> + 1 (checked). An operation on constants alone is folded, unchecked.
   A reference the body never writes is passed by value; at most one is written.
   && and || short-circuit; == / != on any type -> decide (=) / decide (≠).
   struct -> structure; enum -> inductive whose fielded variants carry a
@@ -30,8 +33,10 @@ import sys
 TOKEN = re.compile(r"""\s*(?:(//[^\n]*)|("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')|(0x[0-9A-Fa-f]+|\d+)|([A-Za-z_][A-Za-z_0-9]*(?:::[A-Za-z_]\w*)*)|"""
                    r'(\+\+|--|==|!=|>=|<=|&&|\|\||->|=>|\.\.|[{}()\[\],;:.=<>+\-*/%!&|?@#$^~]))')
 INT_TYPES = {"i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "isize", "usize"}
+WIDTH = {"i8": 8, "i16": 16, "i32": 32, "i64": 64, "isize": 64}
 CMP = {"==": "=", "!=": "≠", ">=": "≥", "<=": "≤", ">": ">", "<": "<"}
 ARITH = {"+", "-", "*"}
+LEAN_RESERVED = {"rec", "recOn", "casesOn", "noConfusion", "mk", "brecOn", "below", "ibelow", "binductionOn", "ndrec"}
 
 
 class Refused(Exception):
@@ -57,6 +62,7 @@ def tokens(src):
 class Parser:
     def __init__(self, toks):
         self.t, self.i = toks, 0
+        self.threads = set()
 
     def peek(self, k=0):
         return self.t[self.i + k] if self.i + k < len(self.t) else None
@@ -117,8 +123,10 @@ class Parser:
         if kw == "enum":
             self.eat(); n = self.ident(); self.eat("{")
             return ("enum", n, self.sep("}", self.variant))
-        if kw == "fn":
+        if kw in ("fn", "thread_fn"):
             self.eat(); n = self.ident()
+            if kw == "thread_fn":
+                self.threads.add(n)
             if self.peek() == "<":
                 raise Refused("generic function")
             self.eat("(")
@@ -133,6 +141,8 @@ class Parser:
 
     def field(self):
         n = self.ident(); self.eat(":")
+        if n in LEAN_RESERVED:
+            raise Refused(f"field {n}: Lean generates a declaration of that name")
         return (n, self.type())
 
     def variant(self):
@@ -147,8 +157,8 @@ class Parser:
         if self.peek() == "." and self.peek(1) != ".":
             self.eat(); n = ("variant", n, self.ident())
         if self.peek() == "[":
-            self.eat(); self.eat(".."); self.expr(); self.eat("]")
-            n = ("array", n)
+            self.eat(); self.eat(".."); cap = self.expr(); self.eat("]")
+            n = ("array", n, cap)
         if self.peek() == "&":
             self.eat(); n = ("ref", n)
         return n
@@ -177,9 +187,12 @@ class Parser:
                 self.eat(); vals.append(self.expr())
             self.eat(";")
             return ("return", vals)
-        if k == "break":
+        if k in ("break", "continue"):
             self.eat(); self.eat(";")
-            return ("break",)
+            return (k,)
+        if k == "loop":
+            self.eat()
+            return ("loop", self.block())
         if k == "for":
             self.eat(); v = self.ident(); self.eat("in"); it = self.expr()
             return ("for", v, it, self.block())
@@ -247,6 +260,9 @@ class Parser:
             self.eat()
             return ("bool", k == "true")
         n = self.ident()
+        if n == "qget" and self.peek() == "<":
+            self.eat(); t = self.type(); self.eat(">")
+            return ("tyapp", n, t)
         if self.peek() == "." and self.peek(2) == "{" and self.peek(1)[0].isupper():
             self.eat(); v = self.ident()
             return ("lit", n, v, self.lit_fields())
@@ -379,6 +395,8 @@ class Tr:
         if k == "bool" or (k == "bin" and e[1] in CMP or e[1] in ("&&", "||") if k == "bin" else False) or k == "not":
             return "bool"
         if k == "bin":
+            if e[1] in ARITH:
+                return self.arith_ty(e, env) or "i64"
             return self.tyof(e[2], env)
         if k == "as":
             return e[2]
@@ -406,6 +424,28 @@ class Tr:
         if k == "lit":
             return e[1] if e[2] is None else e[1]
         return None
+
+    def const_expr(self, e):
+        """An integer expression of literals and named constants: it adapts to its use."""
+        if e[0] == "int":
+            return True
+        if e[0] == "neg":
+            return self.const_expr(e[1])
+        if e[0] == "name":
+            return e[1] in self.consts
+        if e[0] == "bin" and e[1] in ARITH:
+            return self.const_expr(e[2]) and self.const_expr(e[3])
+        return False
+
+    def arith_ty(self, e, env):
+        """The type an arithmetic operation runs at: its operands' common (widest) type;
+        None when both are constants (folded at compile time)."""
+        ts = [self.tyof(x, env) for x in (e[2], e[3]) if not self.const_expr(x)]
+        if not ts:
+            return None
+        if any(t not in WIDTH for t in ts):
+            raise Refused(f"arithmetic at {ts}: only signed integers are modelled")
+        return max(ts, key=lambda t: WIDTH[t])
 
     def callee(self, e, env):
         if e[1][0] != "name":
@@ -440,9 +480,11 @@ class Tr:
             s, t = self.ex(e[1], cx)
             return s, f"(!{t})"
         if k == "as":
-            if self.ty(e[2]) != "Int":
-                raise Refused("cast to a non-integer")
-            return self.ex(e[1], cx)
+            if e[2] not in WIDTH:
+                raise Refused(f"cast to {e[2]}: only signed integers are modelled")
+            s, t = self.ex(e[1], cx)
+            v = self.fresh()
+            return s + [f"let {v} ← ckI {WIDTH[e[2]]} {t}"], v
         if k == "name":
             n = e[1]
             if n == cx["ref"]:
@@ -484,7 +526,14 @@ class Tr:
             if op in CMP:
                 return s1 + s2, f"(decide ({a} {CMP[op]} {b}))"
             if op in ARITH:
-                return s1 + s2, f"({a} {op} {b})"
+                at = self.arith_ty(e, cx["env"])
+                if at is None:
+                    return s1 + s2, f"({a} {op} {b})"
+                v = self.fresh()
+                return s1 + s2 + [f"let {v} ← ckI {WIDTH[at]} ({a} {op} {b})"], v
+            if op == "%":
+                v = self.fresh()
+                return s1 + s2 + [f"let {v} ← emod {a} {b}"], v
             raise Refused(f"operator {op}")
         if k == "lit":
             fields = ", ".join
@@ -500,11 +549,13 @@ class Tr:
         if k == "call":
             d = self.callee(e, cx["env"])
             ref = self.ref_of(d)
-            ss, args = [], []
+            ss, args, sub = [], [], None
             for (p, _), a in zip(d[2], e[2]):
                 if p == ref:
-                    if a != ("name", cx["ref"]):
-                        raise Refused(f"{d[1]}: the reference argument must be the caller's own reference")
+                    if a[0] == "field" and a[1] == ("name", cx["ref"]) and cx["ref"]:
+                        sub = a[2]
+                    elif a != ("name", cx["ref"]):
+                        raise Refused(f"{d[1]}: the reference argument must be the caller's own reference or one of its fields")
                     continue
                 s, t = self.ex(a, cx)
                 ss += s
@@ -516,6 +567,12 @@ class Tr:
             if d[1] in self.overloaded and not (isinstance(t0, tuple) and t0[0] == "variant"):
                 name = d[1]
             v = self.fresh()
+            if sub:
+                # a field of the caller's reference as the callee's: run there, write it back
+                cur, st = self.fresh(), self.fresh()
+                return ss + [f"let {cur} ← get",
+                             f"let ({v}, {st}) ← StateT.lift (({' '.join([name] + args)}).run {cur}.{sub})",
+                             f"set ({{ {cur} with {sub} := {st} }} : {self.ty(cx['ref_ty'])})"], v
             return ss + [f"let {v} ← {' '.join([name] + args)}"], v
         if k in ("if", "match"):
             v = self.fresh()
@@ -668,7 +725,13 @@ class Tr:
         if rhs[0] == "push":
             s, cur = self.ex(rhs[1], cx)
             s2, v = self.ex(rhs[2], cx)
-            val_s, val = s + s2, f"({cur} ++ [{v}])"
+            at = self.tyof(rhs[1], cx["env"])
+            at = at[1] if isinstance(at, tuple) and at[0] == "ref" else at
+            if not (isinstance(at, tuple) and at[0] == "array" and len(at) == 3):
+                raise Refused("push onto a non-array")
+            s3, cap = self.ex(at[2], cx)
+            nv = self.fresh()
+            val_s, val = s + s2 + s3 + [f"let {nv} ← pushc {cap} {cur} {v}"], nv
         else:
             val_s, val = self.ex(rhs, cx)
         path = []
@@ -719,15 +782,15 @@ class Tr:
             return f"def {d[1]} : Int := {t}"
         if k == "struct":
             fs = "\n".join(f"  {n} : {self.ty(t)}" for n, t in d[2])
-            return f"structure {d[1]} where\n{fs}\n  deriving DecidableEq, Repr"
+            return f"structure {d[1]} where\n{fs}\n  deriving DecidableEq, Repr, Inhabited"
         if k == "enum":
             out = []
             for v, fields in d[2]:
                 if fields is not None:
                     fs = "\n".join(f"  {n} : {self.ty(t)}" for n, t in fields)
-                    out.append(f"structure {d[1]}_{v} where\n{fs}\n  deriving DecidableEq, Repr")
+                    out.append(f"structure {d[1]}_{v} where\n{fs}\n  deriving DecidableEq, Repr, Inhabited")
             ctors = "\n".join(f"  | {v}" + (f" (x : {d[1]}_{v})" if f is not None else "") for v, f in d[2])
-            out.append(f"inductive {d[1]} where\n{ctors}\n  deriving DecidableEq, Repr")
+            out.append(f"inductive {d[1]} where\n{ctors}\n  deriving DecidableEq, Repr, Inhabited")
             return "\n\n".join(out)
         raise Refused(k)
 
@@ -810,9 +873,382 @@ class Tr:
         return "\n".join(parts) + "\n"
 
 
+# ---- threads: effectful code as a machine of program points ------------------------
+
+class Th(Tr):
+    """A thread function (and the effectful functions it calls, inlined) as a
+    machine: one constructor of `<f>Pc` per program point, a structure `<f>L` of
+    all its locals, and `<f>_at pc l : Option (Act St Msg)`, the thread's next
+    atomic action from that point. A point's code runs locally up to one effect
+    (qput, qget, thread_spawn), a jump to a loop head or a join, or the end.
+    The effects mean what GooseRt.Run says. The translator's semantics of the
+    local code is the one above; a contained worker's result is
+    `contained (f args)`: true iff its (effect-free) body does not abort."""
+
+    def __init__(self, decls, names, threads, machines, inline):
+        super().__init__(decls, names)
+        self.thread_fns = threads
+        self.machines, self.inline = machines, inline
+        self.msgs = []
+
+    # locals live in `l`, a mutable structure
+    def ex(self, e, cx):
+        if cx.get("machine"):
+            if e[0] == "name" and e[1] in self.locals:
+                return [], f"l.{e[1]}"
+            if e[0] == "call" and e[1][0] == "name" and e[1][1] in self.fns:
+                d = self.callee(e, cx["env"])
+                ref = self.ref_of(d)
+                if ref:
+                    return self.call_on_local(d, ref, e, cx)
+        return super().ex(e, cx)
+
+    def path(self, a):
+        """`x`, `x.f`, `x.f.g` with x a local: (x, [f, g])."""
+        fs = []
+        while a[0] == "field":
+            fs.insert(0, a[2])
+            a = a[1]
+        if a[0] != "name" or a[1] not in self.locals:
+            raise Refused("a reference argument must be a local or a field of one")
+        return a[1], fs
+
+    @staticmethod
+    def put_path(base, fs, v):
+        if not fs:
+            return v
+        return f"{{ {base} with {fs[0]} := {Th.put_path(f'{base}.{fs[0]}', fs[1:], v)} }}"
+
+    def call_on_local(self, d, ref, e, cx):
+        ss, args, target = [], [], None
+        for (p_, _), a in zip(d[2], e[2]):
+            if p_ == ref:
+                target = self.path(a)
+                continue
+            s_, t = self.ex(a, cx)
+            ss += s_
+            args.append(t)
+        x, fs = target
+        v, st = self.fresh(), self.fresh()
+        cur = ".".join(["l", x] + fs)
+        return ss + [f"let ({v}, {st}) ← ({' '.join([self.fname(d)] + args)}).run {cur}",
+                     f"l := {self.put_path('l', [x] + fs, st)}"], v
+
+    def assign(self, lhs, rhs, cx):
+        if not cx.get("machine"):
+            return super().assign(lhs, rhs, cx)
+        if rhs[0] == "push":
+            raise Refused("push in a thread")
+        val_s, val = self.ex(rhs, cx)
+        x, fs = self.path(lhs)
+        return val_s + [f"l := {self.put_path('l', [x] + fs, val)}"]
+
+    def bind(self, name, ty):
+        t = self.ty(ty)
+        if self.locals.get(name, ty) != ty and self.ty(self.locals[name]) != t:
+            raise Refused(f"local {name} rebound at another type")
+        self.locals[name] = ty
+
+    # statements that are neither effects nor control are the core's
+    def simple(self, st, cx):
+        k = st[0]
+        if k in ("let", "var"):
+            _, names, ty, e = st
+            s_, t = self.ex(e, cx)
+            et = ty or self.tyof(e, cx["env"])
+            if len(names) == 1:
+                self.bind(names[0], et)
+                return s_ + [f"l := {{ l with {names[0]} := {t} }}"]
+            if not (isinstance(et, tuple) and et[0] == "tuple" and len(et[1]) == len(names)):
+                raise Refused("tuple binding of a non-tuple")
+            v = self.fresh()
+            out = s_ + [f"let {v} := {t}"]
+            for i, (n, nt) in enumerate(zip(names, et[1])):
+                self.bind(n, nt)
+                proj = v + ".2" * i + (".1" if i < len(names) - 1 else "")
+                out.append(f"l := {{ l with {n} := {proj} }}")
+            return out
+        if k in ("assign", "incr"):
+            return self.stmt(st, cx, False)
+        if k == "do" and st[1][0] == "call" and st[1][1] == ("name", "assert"):
+            return self.stmt(st, cx, False)
+        if k == "do" and st[1][0] == "call" and st[1][1][0] == "name" and st[1][1][1] in self.fns:
+            s_, _ = self.ex(st[1], cx)          # a call for its effect on a local
+            return s_
+        raise Refused(f"statement {k} in a thread")
+
+    # -- effects
+    def effect(self, st):
+        """('put', e) / ('get', x, T) / ('spawn', f, args) / ('contained', x, f, args) / ('inline', f, args)"""
+        e = st[1] if st[0] in ("do", "value") else st[3] if st[0] in ("let", "var") else None
+        if e is None or e[0] != "call":
+            return None
+        f = e[1]
+        if f[0] == "tyapp" and st[0] in ("let", "var") and len(st[1]) == 1:
+            return ("get", st[1][0], f[2])
+        if f[0] != "name":
+            return None
+        if f[1] == "qput" and st[0] == "do":
+            return ("put", e[2][0])
+        if f[1] == "thread_spawn" and st[0] in ("do", "value"):
+            return ("spawn", e[2][0][1], e[2][1:])
+        if (f[1] == "thread_wait" and st[0] == "let" and len(st[1]) == 1 and e[2][0][0] == "call"
+                and e[2][0][1] == ("name", "thread_spawn_contained")):
+            return ("contained", st[1][0], e[2][0][2][0][1], e[2][0][2][1:])
+        if f[1] in self.inline and st[0] == "do":
+            return ("inline", f[1], e[2])
+        return None
+
+    def msg(self, ty):
+        if ty not in self.msgs:
+            self.msgs.append(ty)
+        return self.msgs.index(ty)
+
+    def to(self, k, l="l"):
+        return ".exit" if k is None else f".next (.{self.m} .{k} {l})"
+
+    def new_point(self, code_fn):
+        name = f"p{len(self.points)}"
+        self.points.append([name, None])
+        idx = len(self.points) - 1
+        self.points[idx][1] = code_fn(name)
+        return name
+
+    def point_for(self, stmts, k, loops, cx):
+        """The point that runs `stmts` then goes to `k`; no new point for a bare jump."""
+        if not stmts:
+            return k
+        if stmts == [("continue",)]:
+            return loops[0]
+        if stmts == [("break",)]:
+            return loops[1]
+        if stmts[0][0] == "loop":                   # the point is the loop's head
+            return self.loop_head(stmts[0][1], self.point_for(stmts[1:], k, loops, cx), cx)
+        return self.new_point(lambda _: self.gen(stmts, k, loops, cx))
+
+    def loop_head(self, body, after, cx):
+        head = f"p{len(self.points)}"
+        self.points.append([head, None])
+        idx = len(self.points) - 1
+        self.points[idx][1] = self.gen(body, head, (head, after), cx)
+        return head
+
+    @staticmethod
+    def falls(stmts):
+        """Control can reach the end of `stmts`."""
+        return not (stmts and stmts[-1][0] in ("break", "continue", "return"))
+
+    def effectful(self, st):
+        def has(x):
+            if isinstance(x, tuple):
+                if x and x[0] in ("break", "continue", "loop"):
+                    return True
+                if x and x[0] in ("do", "let", "var", "value") and self.effect(x):
+                    return True
+                return any(has(y) for y in x)
+            if isinstance(x, list):
+                return any(has(y) for y in x)
+            return False
+        return has(st)
+
+    def gen(self, stmts, k, loops, cx):
+        lines = []
+        for i, st in enumerate(stmts):
+            rest = stmts[i + 1:]
+            eff = self.effect(st)
+            if eff and eff[0] == "inline":
+                return lines + self.inline_call(eff, rest, k, loops, cx)
+            if eff and eff[0] == "contained":
+                _, x, f, args = eff
+                ss, ts = [], []
+                for a in args:
+                    s_, t = self.ex(a, cx)
+                    ss += s_
+                    ts.append(t)
+                self.bind(x, "bool")
+                lines += ss + [f"l := {{ l with {x} := contained ({' '.join([f] + ts)}) }}"]
+                continue
+            if eff:
+                if eff[0] == "get":
+                    self.bind(eff[1], eff[2])
+                nxt = self.point_for(rest, k, loops, cx)
+                return lines + self.effect_lines(eff, nxt, cx)
+            if st[0] == "break":
+                return lines + [f"return {self.to(loops[1])}"]
+            if st[0] == "continue":
+                return lines + [f"return {self.to(loops[0])}"]
+            if st[0] == "loop":
+                head = self.loop_head(st[1], self.point_for(rest, k, loops, cx), cx)
+                return lines + [f"return {self.to(head)}"]
+            if st[0] == "for" and self.effectful(st):
+                _, v, it, body = st
+                if self.tyof(it, cx["env"]) not in INT_TYPES:
+                    raise Refused("a for with effects over a non-range")
+                s_, n = self.ex(it, cx)
+                i_, end = f"{v}_i", f"{v}_end"
+                for nm in (i_, end, v):
+                    self.bind(nm, "i64")
+                after = self.point_for(rest, k, loops, cx)
+                head = f"p{len(self.points)}"
+                self.points.append([head, None])
+                idx = len(self.points) - 1
+                step = ([f"if l.{i_} < l.{end} then",
+                         f"  l := {{ l with {v} := l.{i_}, {i_} := l.{i_} + 1 }}"] +
+                        ["  " + x for x in "\n".join(self.gen(body, head, (head, after), cx)).split("\n")] +
+                        [f"else", f"  return {self.to(after)}"])
+                self.points[idx][1] = step
+                return lines + s_ + [f"l := {{ l with {i_} := 0, {end} := {n} }}", f"return {self.to(head)}"]
+            if st[0] in ("do", "value") and st[1][0] == "if":
+                _, c, th, el = st[1]
+                el = el or []
+                s_, t = self.ex(c, cx)
+                if self.falls(th) and self.falls(el):     # both continue: join at a point
+                    j = self.point_for(rest, k, loops, cx)
+                    th, el, kk = th, el, j
+                else:                                     # at most one does: it runs the rest
+                    th, el, kk = (th + rest if self.falls(th) else th), (el + rest if self.falls(el) else el), k
+                out = s_ + [f"if {t} then"] + ["  " + x for x in "\n".join(self.gen(th, kk, loops, cx)).split("\n")]
+                out += ["else"] + ["  " + x for x in "\n".join(self.gen(el, kk, loops, cx)).split("\n")]
+                return lines + out
+            if self.effectful(st):
+                raise Refused(f"control flow in {st[0]}")
+            lines += self.simple(st, cx)
+        return lines + [f"return {self.to(k)}"]
+
+    def effect_lines(self, eff, nxt, cx):
+        if eff[0] == "put":
+            s_, t = self.ex(eff[1], cx)
+            ty = self.tyof(eff[1], cx["env"])
+            self.msg(ty)
+            return s_ + [f"return .put (.{ty} {t}) {self.state(nxt)}"]
+        if eff[0] == "get":
+            _, x, ty = eff
+            self.msg(ty)
+            self.bind(x, ty)
+            return [f"return .get {self.msgs.index(ty)} (fun m => match m with",
+                    f"  | .{ty} v => some {self.state(nxt, f'{{ l with {x} := v }}')}",
+                    f"  | _ => none)"]
+        if eff[0] == "spawn":
+            _, f, args = eff
+            if f not in self.machines:
+                raise Refused(f"spawn of {f}, not translated")
+            d = self.fns[f]
+            ss, sets = [], []
+            for (p_, _), a in zip(d[2], args):
+                s_, t = self.ex(a, cx)
+                ss += s_
+                sets.append(f"{p_} := {t}")
+            start = f"(.{f} .p0 {{ (default : {f}L) with {', '.join(sets)} }})"
+            return ss + [f"return .spawn {start} {self.state(nxt)}"]
+        raise Refused(f"effect {eff[0]}")
+
+    def state(self, k, l="l"):
+        """The thread at `k`; after its last effect, at a point that only returns."""
+        if k is None:
+            if self.exit_pt is None:
+                self.exit_pt = self.new_point(lambda _: ["return .exit"])
+            k = self.exit_pt
+        return f"(.{self.m} .{k} {l})"
+
+    def inline_call(self, eff, rest, k, loops, cx):
+        _, f, args = eff
+        d = self.fns[f]
+        if any(isinstance(x, tuple) and x[0] == "return" for x in d[4]):
+            raise Refused(f"inlined {f} returns early")
+        ren = {p_: f"{f}_{p_}" for p_, _ in d[2]}
+
+        def names_bound(x, out):
+            if isinstance(x, tuple):
+                if x and x[0] in ("let", "var"):
+                    out.update(x[1])
+                for y in x:
+                    names_bound(y, out)
+            elif isinstance(x, list):
+                for y in x:
+                    names_bound(y, out)
+        bound = set()
+        names_bound(d[4], bound)
+        ren.update({n: f"{f}_{n}" for n in bound})
+
+        def rn(x):
+            if isinstance(x, tuple):
+                if x and x[0] == "name" and x[1] in ren:
+                    return ("name", ren[x[1]])
+                if x and x[0] in ("let", "var"):
+                    return (x[0], [ren.get(n, n) for n in x[1]], x[2], rn(x[3]))
+                return tuple(rn(y) for y in x)
+            if isinstance(x, list):
+                return [rn(y) for y in x]
+            return x
+        binds = []
+        for (p_, t), a in zip(d[2], args):
+            t = t[1] if isinstance(t, tuple) and t[0] == "ref" else t
+            binds.append(("let", [ren[p_]], t, a))
+        return self.gen(binds + rn(d[4]) + rest, k, loops, cx)
+
+    # -- a machine
+    def machine(self, f):
+        d = self.fns[f]
+        self.m, self.points, self.locals, self.exit_pt = f, [], {}, None
+        for p_, t in d[2]:
+            self.bind(p_, t)
+        cx = {"ref": None, "ref_ty": None, "env": self.locals, "machine": True}
+        self.n = 0
+        self.points.append(["p0", None])
+        self.points[0][1] = self.gen(d[4], None, None, cx)
+        fields = "\n".join(f"  {n} : {self.ty(t)}" for n, t in self.locals.items())
+        out = [f"structure {f}L where\n{fields}\n  deriving DecidableEq, Repr, Inhabited", ""]
+        out.append(f"inductive {f}Pc where\n" + "\n".join(f"  | {n}" for n, _ in self.points) +
+                   "\n  deriving DecidableEq, Repr")
+        return out, [(n, code) for n, code in self.points]
+
+    def module_threads(self, ns, own):
+        parts = ["import Supervisor.Core", "",
+                 "/-! Generated by tools/goose2lean.py from `goose --dump src/shell.goose`; do not edit. -/", "",
+                 "set_option linter.unusedVariables false", "", f"namespace {ns}", "open GooseRt Core", ""]
+        for d in self.sel:
+            if d[1] in own and d[0] != "fn":
+                parts += [self.decl_lean(d), ""]
+        for d in self.sel:
+            if d[1] in own and d[0] == "fn" and d[1] not in self.machines and d[1] not in self.inline:
+                parts += [self.fn_lean(d), ""]
+        machines = {}
+        for f in self.machines:
+            decls, pts = self.machine(f)
+            machines[f] = pts
+            parts += decls + [""]
+        parts.append("inductive Msg where\n" + "\n".join(f"  | {t} (x : {t})" for t in self.msgs) +
+                     "\n  deriving DecidableEq, Repr")
+        parts += ["", "/-- The queue a message goes to: one per type. -/",
+                  "def Msg.q : Msg → Nat\n" + "\n".join(f"  | .{t} _ => {i}" for i, t in enumerate(self.msgs)), ""]
+        parts.append("/-- A running thread: which function, at which point, with which locals. -/")
+        parts.append("inductive St where\n" + "\n".join(f"  | {f} (pc : {f}Pc) (l : {f}L)" for f in self.machines))
+        parts.append("")
+        for f, pts in machines.items():
+            arms = []
+            for n, code in pts:
+                body = "\n".join("    " + x for x in "\n".join(code).split("\n"))
+                arms.append(f"  | .{n}, l => do\n    let mut l := l\n{body}")
+            parts.append(f"def {f}_at : {f}Pc → {f}L → Option (Act St Msg)\n" + "\n".join(arms))
+            parts.append("")
+        parts.append("/-- A thread's next atomic action. -/")
+        parts.append("def prog : St → Option (Act St Msg)\n" +
+                     "\n".join(f"  | .{f} pc l => {f}_at pc l" for f in self.machines))
+        parts += ["", f"end {ns}"]
+        return "\n".join(parts) + "\n"
+
 def main(argv):
+    """goose2lean.py <dump> <decl>...                         -> namespace Core
+       goose2lean.py <dump> --threads <machines> <inline> <own> <decl>...  -> namespace Threads
+    (<machines>, <inline>, <own>: comma-separated; <decl>: everything they use)"""
     src = open(argv[1]).read() if argv[1] != "-" else sys.stdin.read()
-    decls = Parser(tokens(src)).decls()
+    p = Parser(tokens(src))
+    decls = p.decls()
+    if argv[2:3] == ["--threads"]:
+        machines, inline, own = (x.split(",") for x in argv[3:6])
+        t = Th(decls, argv[6:], p.threads, machines, inline)
+        sys.stdout.write(t.module_threads("Threads", set(own) | set(machines)))
+        return
     sys.stdout.write(Tr(decls, argv[2:]).module("Core"))
 
 

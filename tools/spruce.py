@@ -451,7 +451,20 @@ THEOREMS = ("reachable_inv", "progress", "stuck_without_workers",
             "reach_iff", "quint_inv",
             "CoreRefines.core_refines", "CoreRefines.core_inv", "CoreRefines.core_never_aborts",
             "CoreRefines.core_step", "CoreRefines.core_alpha", "CoreRefines.next_take_accepted",
-            "CoreRefines.next_take_eager", "CoreRefines.all_done_iff")
+            "CoreRefines.next_take_eager", "CoreRefines.all_done_iff",
+            "Live.shell_safe", "Live.shell_refines", "Live.shell_progress", "Live.shell_settled",
+            "Live.shell_terminates", "Live.shell_infinite_runs_crash",
+            "Sys.sys_safe", "Sys.sys_refines", "Sys.sys_settled",
+            "Sys.sys_terminates", "Sys.sys_no_infinite_run", "Sys.sys_progress")
+# The optimized core (`goose -O2` after BCE) against `Core`; top-level namespaces.
+OPT_THEOREMS = ("OptRefines.next_take_ok", "OptRefines.check_ok'", "OptRefines.decode_ok",
+                "OptRefines.apply_submit", "OptRefines.apply_take", "OptRefines.apply_complete",
+                "OptRefines.apply_crash", "OptRefines.apply_restart",
+                "OptCalls.receive_ok", "OptCalls.dispatch_ok",
+                "OptThreads.alpha_ev", "OptThreads.emit_call", "OptThreads.monitor_obs",
+                "OptSup.shellNew_ev", "OptSup.shellNew_abort", "OptSup.outer", "OptSup.sup_obs")
+# Every audited theorem by its full name.
+AUDITED = tuple(f"Supervisor.{t}" for t in THEOREMS) + OPT_THEOREMS
 STANDARD_AXIOMS = {"propext", "Classical.choice", "Quot.sound"}
 
 
@@ -460,21 +473,64 @@ QUINT_LEAN = ROOT / "proof" / "Supervisor" / "Quint.lean"
 GOOSE2LEAN = ROOT / "tools" / "goose2lean.py"
 CORE_LEAN = ROOT / "proof" / "Supervisor" / "Core.lean"
 # The core's declarations the proof is about, in source order.
-CORE_DECLS = ("MAXW", "MAXJ", "SUBMIT", "TAKE", "COMPLETE", "CRASH", "RESTART", "Rec", "Slot", "JobSt",
+CORE_DECLS = ("MAXW", "MAXJ", "K_MAX", "SUBMIT", "TAKE", "COMPLETE", "CRASH", "RESTART", "STOP", "Rec", "Slot", "JobSt",
               "Sup", "Ev", "held", "is_idle", "is_down", "has_w", "has_j", "next_take", "all_done",
-              "apply", "decode", "step", "check", "slot_code", "job_code", "alpha", "sup_new")
+              "apply", "decode", "step", "check", "slot_code", "job_code", "alpha", "sup_new",
+              "Shell", "shell_new", "finished", "receive", "dispatch")
 
 
-def goose_translate(core: Path, translator: Path = GOOSE2LEAN) -> tuple[str | None, str]:
-    """The Goose core to Lean: the compiler parses (`goose --dump`), the translator
-    maps the core's declarations to Lean. (text, log); text is None on failure."""
+THREADS_LEAN = ROOT / "proof" / "Supervisor" / "Threads.lean"
+# The shell's threads: machines, functions inlined into them, and its own pure declarations.
+THREAD_ARGS = ("--threads", "start,supervisor,monitor", "emit", "INIT,END,PROBE,Logged,poisoned,worker")
+THREAD_DECLS = ("INIT", "END", "PROBE", "Logged", "poisoned", "worker", "monitor", "emit",
+                "supervisor", "start")
+
+
+def goose_translate(core: Path, translator: Path = GOOSE2LEAN, args: tuple = CORE_DECLS) -> tuple[str | None, str]:
+    """Goose to Lean: the compiler parses (`goose --dump`), the translator maps the
+    named declarations to Lean. (text, log); text is None on failure."""
     d = subprocess.run([os.environ.get("GOOSE", "goose"), "--dump", str(core)],
                        capture_output=True, text=True, timeout=120)
     if d.returncode:
         return None, d.stdout + d.stderr
-    r = subprocess.run([sys.executable, "-I", str(translator), "-", *CORE_DECLS],
+    r = subprocess.run([sys.executable, "-I", str(translator), "-", *args],
                        input=d.stdout, capture_output=True, text=True, timeout=120)
     return (r.stdout if r.returncode == 0 else None), r.stderr
+
+
+AST2LEAN = ROOT / "tools" / "ast2lean.py"
+COREOPT_LEAN = ROOT / "proof" / "Supervisor" / "CoreOpt.lean"
+# The core's specializations that code generation emits on their own in the live
+# system (the rest are inlined into these or into the threads).
+OPT_SPECS = ("decode", "apply", "check", "receive", "dispatch", "next_take")
+# One program: the core's specializations and the threads'. Variables are renumbered
+# densely per file: the core's keep the ids its proofs name (from 56), the threads' sit
+# above them (from 200), so one store keeps them apart.
+OPT_CORE = ("CoreOpt", "src/core.goose,src/shell.goose", *OPT_SPECS, "worker", "monitor", "emit",
+            "supervisor", "--queues=Rec,Logged", "--varbase=src/core.goose:56,src/shell.goose:200")
+
+
+def opt_translate(root: Path = ROOT, printer: Path = AST2LEAN, what: tuple = OPT_CORE) -> tuple[str | None, str]:
+    """The live system as code generation receives it: `goose --ast-json` after the
+    optimizer and BCE, at the build's inlining level, printed as `GS.E` terms."""
+    with tempfile.TemporaryDirectory() as tmp:
+        d = subprocess.run([os.environ.get("GOOSE", "goose"), "-O2", "--check", "--ast-json",
+                            str(Path(tmp) / "sys"), "src/system.goose"],
+                           capture_output=True, text=True, timeout=120, cwd=root)
+        if d.returncode:
+            return None, d.stdout + d.stderr
+        r = subprocess.run([sys.executable, "-I", str(printer), str(Path(tmp) / "sys.opt.json"), "Opt", *what],
+                           capture_output=True, text=True, timeout=120)
+    return (r.stdout if r.returncode == 0 else None), r.stderr
+
+
+def goose_translations(translator: Path = GOOSE2LEAN, root: Path = ROOT, printer: Path = AST2LEAN) -> list:
+    """(source, (text, log), destination) for the core, the shell's threads, and the
+    optimized core."""
+    return [("src/core.goose", goose_translate(root / "src" / "core.goose", translator), CORE_LEAN),
+            ("src/shell.goose", goose_translate(root / "src" / "shell.goose", translator,
+                                                THREAD_ARGS + CORE_DECLS + THREAD_DECLS), THREADS_LEAN),
+            ("src/system.goose -O2 (optimized core and threads)", opt_translate(root, printer), COREOPT_LEAN)]
 
 
 def translate(spec: Path, translator: Path = QNT2LEAN) -> tuple[str | None, str]:
@@ -494,11 +550,11 @@ def lean_audit(proof: Path) -> tuple[bool, str]:
     """Each main theorem exists and rests on the standard axioms only: `lake build`
     merely warns on `sorry`, which shows up here as `sorryAx`."""
     src = proof / ".lake" / "audit.lean"
-    src.write_text("import Supervisor\n" + "".join(f"#print axioms Supervisor.{t}\n" for t in THEOREMS))
+    src.write_text("import Supervisor\n" + "".join(f"#print axioms {t}\n" for t in AUDITED))
     code, log = run(["lake", "env", "lean", str(src)], timeout=300, cwd=proof)
     found = {name: set(filter(None, (x.strip() for x in (axs or "").split(","))))
-             for name, axs in re.findall(r"'Supervisor\.([\w.]+)' (?:depends on axioms: \[(.*?)\]|does not depend)", log)}
-    ok = code == 0 and set(found) == set(THEOREMS) and all(v <= STANDARD_AXIOMS for v in found.values())
+             for name, axs in re.findall(r"'([\w.']+)' (?:depends on axioms: \[(.*?)\]|does not depend)", log)}
+    ok = code == 0 and set(found) == set(AUDITED) and all(v <= STANDARD_AXIOMS for v in found.values())
     return ok, log
 
 
@@ -512,7 +568,7 @@ def lean_kernels(proof: Path) -> tuple[bool, str]:
     export, config = proof / ".lake" / "theorems.export", proof / ".lake" / "nanoda.json"
     with export.open("w") as out:
         r = subprocess.run(["lake", "env", "leanexport", "Supervisor", "--",
-                            *(f"Supervisor.{t}" for t in THEOREMS)], stdout=out, stderr=subprocess.PIPE,
+                            *AUDITED], stdout=out, stderr=subprocess.PIPE,
                            text=True, timeout=600, cwd=proof)
     if r.returncode:
         return False, f"leanexport failed\n{r.stderr}"
@@ -598,6 +654,8 @@ LEAN_MUTANTS = (
      "  | .take .. | .complete .. => true\n  | .submit _ | .crash _ | .restart _ => false", "proof:Liveness"),
     ("lean-sorry", "Supervisor/Invariant.lean",
      "  | step e _ hs ih => exact apply_Inv ih hs", "  | step e _ hs ih => sorry", "audit"),
+    ("lean-opt-sorry", "Supervisor/OptCalls.lean",
+     "  | false => exact recv_unknown n sh r σ C e hd (hf rfl)", "  | false => sorry", "audit"),
     ("lean-alpha-idle-down-swapped", "Supervisor/Wire.lean",
      "| .idle => -1 | .down => -2", "| .idle => -2 | .down => -1", "proof:CoreDriver"),
 )
@@ -614,8 +672,8 @@ REFINEMENT_MUTANTS = (
 )
 
 
-# Code mutants: a change to the Goose core, or to its translator, must break the
-# code-to-model proof (CoreRefines.lean) once the core is re-translated.
+# Code mutants: a change to the Goose core or shell, or to their translator, must break
+# the code-to-model proofs once both are re-translated.
 CORE_MUTANTS = (
     ("core-crash-forgets-job", "src/core.goose",
      "    s.slot[e.w] = Slot.Down;\n    s.job[j] = JobSt.Ready;\n", "    s.slot[e.w] = Slot.Down;\n"),
@@ -627,28 +685,48 @@ CORE_MUTANTS = (
      "if is_idle(s.slot[i]) { w = i as i32; break; }", "if !is_down(s.slot[i]) { w = i as i32; break; }"),
     ("core-alpha-counters-swapped", "src/core.goose",
      "    out.push(s.crashes);\n    out.push(s.restarts);\n", "    out.push(s.restarts);\n    out.push(s.crashes);\n"),
+    # the shell's decisions: each breaks Shell.lean
+    ("shell-crash-not-restarted", "src/core.goose", "        return true, r.w;\n", "        return true, -1;\n"),
+    ("shell-pending-not-counted", "src/core.goose", "        sh.pending++;\n", ""),
+    ("shell-finished-ignores-restarts", "src/core.goose",
+     "all_done(sh.s) && sh.pending == 0", "all_done(sh.s)"),
+    # capacity and overflow: each is a real abort in the debug build
+    ("core-alpha-out-one-short", "src/core.goose",
+     "let K_MAX = 2 + MAXW + MAXJ;", "let K_MAX = 1 + MAXW + MAXJ;"),
+    ("core-jobs-past-capacity", "src/core.goose", "nj >= 1 && nj <= MAXJ", "nj >= 1 && nj <= MAXJ + 1"),
+    ("shell-pending-overflows", "src/core.goose",
+     "        sh.pending++;\n", "        sh.pending = sh.pending + 2147483647 - 2147483646;\n"),
+    # the threads: re-translated from shell.goose, each breaks System.lean
+    ("thread-outcome-from-wrong-worker", "src/shell.goose",
+     "kind: if ok { COMPLETE } else { CRASH }, w: w,", "kind: if ok { COMPLETE } else { CRASH }, w: 0,"),
+    # the optimized core's printer: each breaks OptRefines.lean
+    ("ast2lean-i32-as-i16", "tools/ast2lean.py", '"i32": 32', '"i32": 16'),
+    ("ast2lean-lt-as-le", "tools/ast2lean.py", '"<": "lt"', '"<": "le"'),
 )
+
+PROOF_FILES = ("CoreRefines", "CoreDriver", "Shell", "Crash", "System", "Terminate", "OptRefines", "OptCalls",
+               "OptThreads", "OptSup")
 
 
 def core_caught(name: str, file: str, old: str, new: str, work: Path) -> bool:
-    """Re-translate the mutated core, or the core with the mutated translator, into a
-    copy of proof/; the code-to-model proof must then fail to build."""
+    """Re-translate the mutated core and shell, or both with the mutated translator,
+    into a copy of proof/; a code-to-model proof must then fail to build."""
     root = work / name
     shutil.rmtree(root, ignore_errors=True)
     shutil.copytree(ROOT / "proof", root / "proof")
+    shutil.copytree(ROOT / "src", root / "src")
     (root / file).parent.mkdir(parents=True, exist_ok=True)
     text = (ROOT / file).read_text()
     if text.count(old) != 1:
         raise RuntimeError(f"mutant anchor in {file} occurs {text.count(old)} times, expected 1")
     (root / file).write_text(text.replace(old, new))
-    core = root / file if file.startswith("src/") else ROOT / "src" / "core.goose"
-    translator = root / file if file.startswith("tools/") else GOOSE2LEAN
-    lean, log = goose_translate(core, translator)
-    if lean is None:
-        return False
-    (root / "proof" / "Supervisor" / "Core.lean").write_text(lean)
+    mutated = lambda tool: root / file if file == f"tools/{tool.name}" else tool
+    for _, (lean, _log), dest in goose_translations(mutated(GOOSE2LEAN), root, mutated(AST2LEAN)):
+        if lean is None:
+            return False
+        (root / "proof" / "Supervisor" / dest.name).write_text(lean)
     code, log = run(["lake", "build"], timeout=900, cwd=root / "proof")
-    return code != 0 and ("Supervisor/CoreRefines.lean" in log or "Supervisor/CoreDriver.lean" in log)
+    return code != 0 and any(f"Supervisor/{m}.lean" in log for m in PROOF_FILES)
 
 
 def refinement_caught(name: str, file: str, old: str, new: str, work: Path) -> bool:
@@ -676,13 +754,13 @@ def refinement_caught(name: str, file: str, old: str, new: str, work: Path) -> b
 # replacement in shell.goose, live configs). Caught only where the run ends,
 # the safety replay passes, and the live replay fails: a hang does not count.
 FAIR_MUTANTS = (
-    ("dispatch-deferred-after-complete", "guard w >= 0 else { break; }",
-     "guard w >= 0 && !(r.kind == COMPLETE && held(s.slot[(w + 1) % s.slot.len]) >= 0) else { break; }",
+    ("dispatch-deferred-after-complete", "            let w, j, a = dispatch(sh);\n",
+     "            guard !(r.kind == COMPLETE && held(sh.s.slot[(r.w + 1) % sh.s.slot.len]) >= 0) else { break; }\n"
+     "            let w, j, a = dispatch(sh);\n",
      ("3:9:1", "4:12:3")),
     ("restart-never-sent",
-     "            restarts_pending++;\n"
-     "            qput(Rec { kind: RESTART, w: r.w, job: -1 });     // restart via self-message\n",
-     "", ("3:9:4", "4:12:4")),
+     "        if restart >= 0 { qput(Rec { kind: RESTART, w: restart, job: -1 }); }\n",
+     "        if restart >= 0 { sh.pending--; }\n", ("3:9:4", "4:12:4")),
 )
 
 
@@ -877,24 +955,24 @@ def main(argv=None) -> int:
         QUINT_LEAN.write_text(lean)
         return 0
     if a.cmd == "goose2lean":
-        lean, log = goose_translate(ROOT / "src" / "core.goose")
-        if lean is None:
-            print(log)
-            return 1
-        CORE_LEAN.write_text(lean)
+        for _, (lean, log), dst in goose_translations():
+            if lean is None:
+                print(log)
+                return 1
+            dst.write_text(lean)
         return 0
     if a.cmd == "lean":
         a.driver = a.driver or LEAN_MODEL
         for src, (lean, log), dst, cmd in (
                 ("spec/supervisor.qnt", translate(SPEC / "supervisor.qnt"), QUINT_LEAN, "qnt2lean"),
-                ("src/core.goose", goose_translate(ROOT / "src" / "core.goose"), CORE_LEAN, "goose2lean")):
+                *((src, tl, dst, "goose2lean") for src, tl, dst in goose_translations())):
             fresh = lean is not None and lean == dst.read_text()
             print(f"lean translation of {src}: {'current' if fresh else 'STALE or FAILED'}")
             if not fresh:
                 print(log or f"regenerate with: python3 tools/spruce.py {cmd}")
                 return 1
         ok, log = lean_audit(ROOT / "proof")
-        print(f"lean axioms {', '.join(THEOREMS)}: {'standard only' if ok else 'FAIL'}")
+        print(f"lean axioms {', '.join(AUDITED)}: {'standard only' if ok else 'FAIL'}")
         if not ok:
             print(log)
             return 1

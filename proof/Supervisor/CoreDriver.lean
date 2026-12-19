@@ -31,13 +31,17 @@ theorem forIn_find {α β σ : Type} (l : List α) (b : β) (f : α → β → S
 
 /-- A loop that appends one value per element: a `map`. -/
 theorem forIn_map {α : Type} (l : List α) (f : α → PUnit → StateT (List Int) Option (ForInStep PUnit))
-    (C : α → Int) (h : ∀ x ∈ l, ∀ out, (f x ()).run out = some (.yield (), out ++ [C x]))
-    (out : List Int) : (forIn l () f).run out = some ((), out ++ l.map C) := by
+    (C : α → Int) (K : Nat)
+    (h : ∀ x ∈ l, ∀ out : List Int, out.length < K → (f x ()).run out = some (.yield (), out ++ [C x]))
+    (out : List Int) (hK : out.length + l.length ≤ K) : (forIn l () f).run out = some ((), out ++ l.map C) := by
   induction l generalizing out with
   | nil => simp
   | cons x xs ih =>
-    simp only [List.forIn_cons, StateT.run_bind, h x (by simp) out]
-    simp [ih (fun y hy => h y (by simp [hy]))]
+    simp only [List.length_cons] at hK
+    simp only [List.forIn_cons, StateT.run_bind, h x (by simp) out (by omega)]
+    simp only [Option.bind_eq_bind, Option.bind_some]
+    rw [ih (fun y hy => h y (by simp [hy])) _ (by simp only [List.length_append, List.length_singleton]; omega)]
+    simp
 
 -- ---- all_done ----------------------------------------------------------------------
 
@@ -69,7 +73,8 @@ def nextTake (g : Core.Sup) : Int × Int :=
   | some w, some j => ((w : Int), (j : Int))
   | _, _ => (-1, -1)
 
-theorem next_take_spec (g : Core.Sup) : Core.next_take.run g = some (nextTake g, g) := by
+theorem next_take_spec (g : Core.Sup) (hW : WF g) : Core.next_take.run g = some (nextTake g, g) := by
+  have hwl := hW.2.2.2.2.1; have hjl := hW.2.2.2.2.2
   simp only [Core.next_take]
   simp
   rw [forIn_find _ (-1 : Int) _ g (fun i : Nat => decide (g.slot[i]? = some .Idle)) (fun i => (i : Int))]
@@ -85,10 +90,12 @@ theorem next_take_spec (g : Core.Sup) : Core.next_take.run g = some (nextTake g,
           simp [nextTake, hw, hj]
       · intro j hj
         have hj' := List.mem_range.mp hj
-        by_cases h : g.job[j] = .Ready <;> simp [hj', h]
+        by_cases h : g.job[j] = .Ready <;>
+          simp [hj', h, ckI_32 (show -2147483648 ≤ (j : Int) ∧ (j : Int) < 2147483648 by omega)]
   · intro i hi
     have hi' := List.mem_range.mp hi
-    cases h : g.slot[i] <;> simp [hi', h, Core.is_idle]
+    cases h : g.slot[i] <;>
+      simp [hi', h, Core.is_idle, ckI_32 (show -2147483648 ≤ (i : Int) ∧ (i : Int) < 2147483648 by omega)]
 
 /-- What `next_take` proposes is enabled in the model. -/
 theorem next_take_enabled (g : Core.Sup) {w j : Int} (h : nextTake g = (w, j)) (hw : 0 ≤ w) :
@@ -143,24 +150,25 @@ def jobC : Core.JobSt → Int
   | .Running => 2
   | .Done => 3
 
-theorem alpha_run (g : Core.Sup) (out : List Int) :
+/-- `alpha` within the capacity `K_MAX = 2 + MAXW + MAXJ` of `out`. -/
+theorem alpha_run (g : Core.Sup) (hL : g.slot.length ≤ 16 ∧ g.job.length ≤ 64) (out : List Int) :
     (Core.alpha g).run out = some ((), [g.crashes, g.restarts] ++ g.slot.map slotC ++ g.job.map jobC) := by
   simp only [Core.alpha]
-  simp
-  rw [forIn_map _ _ slotC]
-  · simp only [Option.bind_some]
+  simp [Core.K_MAX, Core.MAXW, Core.MAXJ, pushc_ok]
+  rw [forIn_map _ _ slotC 82 _ _ (by simp; omega)]
+  · simp only [Option.bind_eq_bind, Option.bind_some]
     simp
-    rw [forIn_map _ _ jobC]
+    rw [forIn_map _ _ jobC 82 _ _ (by simp; omega)]
     · simp
-    · intro x _ o; cases x <;> simp [Core.job_code, jobC]
-  · intro x _ o; cases x <;> simp [Core.slot_code, slotC]
+    · intro x _ o ho; cases x <;> simp [Core.job_code, jobC, pushc_ok (show (o.length : Int) < 82 by omega)]
+  · intro x _ o ho; cases x <;> simp [Core.slot_code, slotC, pushc_ok (show (o.length : Int) < 82 by omega)]
 
 /-- **The code's α is the Lean α** that `lean_model` emits and the Quint replay checks:
 whatever `out` held, `alpha` leaves exactly `Wire.alpha (abs g)` in it. -/
 theorem alpha_spec (g : Core.Sup) (hW : WF g) (out : List Int) :
     (Core.alpha g).run out = some ((), Wire.alpha (abs g)) := by
-  rw [alpha_run]
-  obtain ⟨hb, hc, hr⟩ := hW
+  rw [alpha_run g ⟨hW.2.2.2.2.1, hW.2.2.2.2.2⟩]
+  obtain ⟨hb, hc, hr, -⟩ := hW
   simp only [Wire.alpha, abs, List.cons_append, List.nil_append, List.append_assoc]
   rw [Int.toNat_of_nonneg hc, Int.toNat_of_nonneg hr]
   simp only [Option.some.injEq, Prod.mk.injEq, List.cons.injEq, true_and]
@@ -193,10 +201,12 @@ theorem core_alpha {nw nj : Int} {g : Core.Sup} (h : GReach nw nj g) (out : List
 theorem next_take_accepted {nw nj : Int} {g : Core.Sup} (h : GReach nw nj g) {w j : Int}
     (hn : Core.next_take.run g = some ((w, j), g)) (hw : 0 ≤ w) :
     ∃ g', (Core.step ⟨Core.TAKE, w, j⟩).run g = some (true, g') := by
-  rw [next_take_spec] at hn
+  obtain ⟨hW, hI, -⟩ := greach h
+  rw [next_take_spec g hW] at hn
   have ht : nextTake g = (w, j) := (Prod.mk.inj (Option.some.inj hn)).1
   obtain ⟨hj, hen⟩ := next_take_enabled g ht hw
-  obtain ⟨b, g', h1, h2⟩ := core_step h ⟨Core.TAKE, w, j⟩ (by simp [Core.TAKE, Wire.PROBE])
+  obtain ⟨b, g', h1, h2, -⟩ := (step_spec g hW hI ⟨Core.TAKE, w, j⟩ (by simp [Core.TAKE, Wire.PROBE])).resolve_right
+    (fun h0 => by simp [Core.TAKE, Core.CRASH] at h0)
   obtain ⟨t, ht'⟩ := Option.isSome_iff_exists.mp hen
   have hev : Wire.toEv Core.TAKE w j = some (.take w.toNat j.toNat) := by
     simp [Wire.toEv, Core.TAKE, toNat?_of, hw, hj]
@@ -206,10 +216,10 @@ theorem next_take_accepted {nw nj : Int} {g : Core.Sup} (h : GReach nw nj g) {w 
 
 /-- **The shell's dispatch is eager.** `next_take` proposes nothing only when no take is
 enabled in the model: the fair-dispatch condition the liveness proof assumes. -/
-theorem next_take_eager (g : Core.Sup) {w j : Int}
+theorem next_take_eager (g : Core.Sup) (hW : WF g) {w j : Int}
     (hn : Core.next_take.run g = some ((w, j), g)) (hw : w < 0) :
     ∀ w' j', apply (.take w' j') (abs g) = none := by
-  rw [next_take_spec] at hn
+  rw [next_take_spec g hW] at hn
   exact next_take_none g (Prod.mk.inj (Option.some.inj hn)).1 hw
 
 /-- `all_done` is the model's "every job is done". -/

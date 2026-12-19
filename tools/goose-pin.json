@@ -2,5 +2,12 @@
   "repository": "https://github.com/aardappel/goose.git",
   "revision": "9412b80f52d833c4697cffdbbf1f4eeb5195cd41",
   "archive_sha256": "f1597f2e63290612653b116b2ef703fa4add4c08f32180bb2d2e98b7844ba427",
-  "pin_encoding": "SHA-256 of `git archive --format=tar <revision>`, uncompressed"
+  "pin_encoding": "SHA-256 of `git archive --format=tar <revision>`, uncompressed",
+  "patches": [
+    {
+      "file": "tools/goose-patches/ast-json.patch",
+      "sha256": "b7b9c767b852b24145a185d2efe770d0fd9976f8e592f2da6fe92f0b9e2eec3f",
+      "adds": "--ast-json: the checked program's specializations as JSON, before and after the optimizer and BCE, with loop bodies and the capacity each push and clear changes"
+    }
+  ]
 }

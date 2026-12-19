@@ -19,7 +19,7 @@ import core;
 import wire;
 import std;
 
-struct Logged { rec: Rec, ok: bool, v: i32[..K_MAX] }
+struct Logged { ev: Rec, ok: bool, v: i32[..K_MAX] }
 
 // Fault injection: job j crashes its worker on its first attempt iff
 // pm > 0 and j % pm == pm - 1.
@@ -40,56 +40,47 @@ thread_fn monitor(w: i32, job: i32, attempt: i32, pm: i64) {
 }
 
 fn emit(r: Rec, ok: bool, s: Sup&) {
-    var m = Logged { rec: r, ok: ok, v: [] };
+    var m = Logged { ev: r, ok: ok, v: [] };
     alpha(s, m.v);
     qput(m);
 }
 
-// Commit r and log it; false if the model refuses it.
-fn commit(s: Sup&, r: Rec) -> bool {
-    let ok = step(s, r);
-    emit(r, ok, s);
-    ok
-}
-
 thread_fn supervisor(nw: i64, nj: i64, live: bool, pm: i64) {
-    var s = sup_new(nw, nj);
-    var attempts: i32[..MAXJ] = [];
-    for j in nj { attempts.push(0); }
-    var restarts_pending = 0;
-    emit(Rec { kind: INIT, w: -1, job: -1 }, true, s);
+    var sh = shell_new(nw, nj);
+    emit(Rec { kind: INIT, w: -1, job: -1 }, true, sh.s);
     loop {
-        guard !(live && all_done(s) && restarts_pending == 0) else { break; }
+        guard !(live && finished(sh)) else { break; }
         let r = qget<Rec>();
         if r.kind == STOP { break; }
         if r.kind >= PROBE {
-            var t = s;                                         // Sup is a flat value: a copy
-            emit(r, step(t, Rec { kind: r.kind - PROBE, w: r.w, job: r.job }), s);
+            var t = sh.s;                                      // Sup is a flat value: a copy
+            emit(r, step(t, Rec { kind: r.kind - PROBE, w: r.w, job: r.job }), sh.s);
             continue;
         }
-        let lost = if r.kind == CRASH && has_w(s, r.w) { held(s.slot[r.w]) } else { -1 };
-        let ok = commit(s, r);
+        let ok, restart = receive(sh, r);
+        emit(r, ok, sh.s);
         guard live else { continue; }
         // Live, a refused event means the shell broke the protocol the model
         // describes: stop now and hand over the trace that shows it.
         guard ok else { break; }
-        if r.kind == CRASH {
-            attempts[lost]++;
-            restarts_pending++;
-            qput(Rec { kind: RESTART, w: r.w, job: -1 });     // restart via self-message
-        }
-        if r.kind == RESTART { restarts_pending--; }
+        if restart >= 0 { qput(Rec { kind: RESTART, w: restart, job: -1 }); }
         // Dispatch: Take is the supervisor's own decision, committed before
         // the spawn that acts on it.
         loop {
-            let w, j = next_take(s);
+            let w, j, a = dispatch(sh);
             guard w >= 0 else { break; }
-            let take = Rec { kind: TAKE, w: w, job: j };
-            guard commit(s, take) else { abort("next_take proposed a disabled Take"); }
-            thread_spawn(monitor, w, j, attempts[j], pm);
+            emit(Rec { kind: TAKE, w: w, job: j }, true, sh.s);
+            thread_spawn(monitor, w, j, a, pm);
         }
     }
-    emit(Rec { kind: END, w: -1, job: -1 }, true, s);
+    emit(Rec { kind: END, w: -1, job: -1 }, true, sh.s);
+}
+
+// main's share of the protocol: every job is queued before the supervisor
+// starts. Returns the supervisor's id, for main to wait on.
+fn start(nw: i64, nj: i64, pm: i64) -> i64 {
+    for j in nj { qput(Rec { kind: SUBMIT, w: -1, job: j as i32 }); }
+    thread_spawn(supervisor, nw, nj, true, pm)
 }
 
 // Drain Logged messages until END into the trace arrays. Returns the number
@@ -98,10 +89,10 @@ fn collect(steps: Step[>..]&, states: i32[>..]&) -> i64 {
     var refused = 0;
     loop {
         let m = qget<Logged>();
-        guard m.rec.kind != END else { return refused; }
-        if m.rec.kind != INIT {
-            steps.push(Step { kind: m.rec.kind, w: m.rec.w, job: m.rec.job, ok: if m.ok { 1 } else { 0 } });
-            if !m.ok && m.rec.kind < PROBE { refused++; }
+        guard m.ev.kind != END else { return refused; }
+        if m.ev.kind != INIT {
+            steps.push(Step { kind: m.ev.kind, w: m.ev.w, job: m.ev.job, ok: if m.ok { 1 } else { 0 } });
+            if !m.ok && m.ev.kind < PROBE { refused++; }
         }
         for x in m.v { states.push(x); }
     }
