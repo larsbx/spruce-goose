@@ -255,4 +255,129 @@ theorem code_step {F : Nat} {s : St} {c : CT} (hR : R F s c) (hA : Adm c.rx) (hk
       simp only [mobs, hp, hkr] at hy
       rw [map_cat] at hy; exact hy
 
+/-! ## How many crashes the supervisor can receive -/
+
+/-- Every CRASH record logged or in flight was counted when a monitor sent it, and every
+record in flight is an event (no probe). -/
+theorem reach_ncr {nw nj : Int} {c : Cfg} (h : Supervisor.Live.Reach nw nj c) :
+    ncr c.log + ncr c.inbox ≤ c.crashes ∧ ∀ r ∈ c.inbox, r.kind < Supervisor.Wire.PROBE := by
+  induction h with
+  | init _ =>
+    refine ⟨?_, ?_⟩
+    · simp [cfg0, ncr, submits, List.countP_eq_zero, Core.SUBMIT, Core.CRASH]
+    · simp [cfg0, submits, Core.SUBMIT, Supervisor.Wire.PROBE]
+  | step _ hs ih =>
+    obtain ⟨h1, h2⟩ := ih
+    cases hs with
+    | finish => exact ⟨h1, h2⟩
+    | finishFault => exact ⟨h1, h2⟩
+    | stop _ _ hin _ =>
+      rw [hin] at h1 h2
+      exact ⟨by simp [ncr, List.countP_cons] at h1 ⊢; split at h1 <;> omega, fun r hr => h2 r (by simp [hr])⟩
+    | probe _ _ hin _ _ =>
+      rw [hin] at h1 h2
+      exact ⟨by simp [ncr, List.countP_cons] at h1 ⊢; split at h1 <;> omega, fun r hr => h2 r (by simp [hr])⟩
+    | refuse _ _ hin _ _ _ =>
+      rw [hin] at h1 h2
+      exact ⟨by simp [ncr, List.countP_cons] at h1 ⊢; split at h1 <;> omega, fun r hr => h2 r (by simp [hr])⟩
+    | recvFault => exact ⟨h1, h2⟩
+    | @recv _ _ _ _ x _ _ hin _ _ _ =>
+      rw [hin] at h1 h2
+      refine ⟨?_, ?_⟩
+      · simp only [ncr, List.countP_append, List.countP_cons, List.countP_nil] at h1 ⊢
+        have : List.countP (fun r => decide (r.kind = Core.CRASH)) (restartMsg x) = 0 := by
+          simp only [restartMsg]; split <;> simp [Core.RESTART, Core.CRASH]
+        rw [this]; split at h1 <;> simp_all <;> omega
+      · intro r hr
+        simp only [List.mem_append] at hr
+        rcases hr with hr | hr
+        · exact h2 r (by simp [hr])
+        · simp [restartMsg] at hr; obtain ⟨-, rfl⟩ := hr; simp [Core.RESTART, Supervisor.Wire.PROBE]
+    | idle => exact ⟨h1, h2⟩
+    | spawn =>
+      refine ⟨?_, h2⟩
+      simp [ncr, List.countP_append, Core.TAKE, Core.CRASH] at h1 ⊢; omega
+    | dispFault => exact ⟨h1, h2⟩
+    | complete =>
+      refine ⟨?_, fun r hr => ?_⟩
+      · simp [ncr, List.countP_append, Core.COMPLETE, Core.CRASH] at h1 ⊢; omega
+      · simp only [List.mem_append, List.mem_singleton] at hr
+        rcases hr with hr | rfl
+        · exact h2 r hr
+        · simp [Core.COMPLETE, Supervisor.Wire.PROBE]
+    | crash =>
+      refine ⟨?_, fun r hr => ?_⟩
+      · simp [ncr, List.countP_append] at h1 ⊢; omega
+      · simp only [List.mem_append, List.mem_singleton] at hr
+        rcases hr with hr | rfl
+        · exact h2 r hr
+        · simp [Core.CRASH, Supervisor.Wire.PROBE]
+
+/-! ## Machine facts the relation needs -/
+
+/-- The events of the Logged messages in a queue. -/
+def evsOf (q : List Msg) : List Core.Rec :=
+  q.filterMap fun m => match m with | .Logged x => some x.ev | _ => none
+
+/-- A crash the supervisor has taken from the queue but not yet logged. -/
+def pend : St → Nat
+  | .supervisor .p4 l => ncr [l.r]
+  | _ => 0
+
+theorem ncr_append (a b : List Core.Rec) : ncr (a ++ b) = ncr a + ncr b := by
+  simp [ncr, List.countP_append]
+
+theorem evsOf_append (a b : List Msg) : evsOf (a ++ b) = evsOf a ++ evsOf b := by
+  simp [evsOf, List.filterMap_append]
+
+theorem evsOf_logged (L : List Logged) : evsOf (L.map .Logged) = L.map (·.ev) := by
+  induction L with
+  | nil => rfl
+  | cons x L ih => simp [evsOf] at ih ⊢; exact ih
+
+theorem pend_le (s : St) : pend s ≤ 1 := by
+  unfold pend; split
+  · simp [ncr, List.countP_cons]; split <;> simp
+  · omega
+
+theorem ite_eq' {α : Type} {c : Prop} [Decidable c] {a b x : α} :
+    (if c then a else b) = x ↔ (c ∧ a = x) ∨ (¬c ∧ b = x) := by
+  by_cases h : c <;> simp [h]
+
+/-- Take apart a thread's action: its ifs and its `Option` binds. -/
+macro "unwind " h:ident : tactic => `(tactic|
+  repeat' (first
+    | (simp only [Option.some.injEq, reduceCtorEq, Act.next.injEq, Act.put.injEq, Act.spawn.injEq,
+        Act.get.injEq, false_and, and_false] at $h:ident; done)
+    | split at $h:ident
+    | (rw [ite_eq'] at $h:ident; rcases $h:ident with ⟨_, $h:ident⟩ | ⟨_, $h:ident⟩)
+    | (rw [Option.bind_eq_some_iff] at $h:ident; obtain ⟨_, _, $h:ident⟩ := $h:ident)))
+
+attribute [local simp] Threads.supervisor_at Threads.monitor_at Threads.start_at Threads.prog
+  Core.STOP Core.CRASH Supervisor.Wire.PROBE
+
+theorem next_pend {s s' : St} (h : prog s = some (.next s')) : pend s' ≤ pend s := by
+  rcases s with ⟨pc, l⟩ | ⟨pc, l⟩ | ⟨pc, l⟩ <;> cases pc <;> simp [pend] at h ⊢ <;>
+    unwind h <;> (try simp only [Option.some.injEq, Act.next.injEq] at h) <;> (try subst h) <;> simp [pend, ncr] at *
+
+theorem put_pend {s s' : St} {m : Msg} (h : prog s = some (.put m s')) :
+    pend s' = 0 ∧ pend s ≤ ncr (evsOf [m]) := by
+  rcases s with ⟨pc, l⟩ | ⟨pc, l⟩ | ⟨pc, l⟩ <;> cases pc <;> simp [pend] at h ⊢ <;>
+    unwind h <;> (try simp only [Option.some.injEq, Act.put.injEq] at h) <;>
+    (try obtain ⟨rfl, rfl⟩ := h) <;> simp_all [pend, ncr, evsOf]
+
+theorem get_shape {s : St} {q : Nat} {kk : Msg → Option St} (h : prog s = some (.get q kk)) :
+    q = 0 ∧ pend s = 0 ∧ ∀ m s', kk m = some s' → ∃ r, m = .Rec r ∧ pend s' = ncr [r] := by
+  rcases s with ⟨pc, l⟩ | ⟨pc, l⟩ | ⟨pc, l⟩ <;> cases pc <;> simp [pend] at h ⊢ <;>
+    unwind h <;> (try simp only [Option.some.injEq, Act.get.injEq] at h) <;>
+    (try obtain ⟨rfl, rfl⟩ := h) <;> (try simp at h) <;> (try simp only [true_and]) <;>
+    intro m s' hm <;> cases m <;> simp at hm <;> subst hm <;> simp [pend]
+
+theorem spawn_shape {s s' t : St} (h : prog s = some (.spawn t s')) :
+    pend s' = 0 ∧ pend s = 0 ∧
+      ((∃ nw nj pm, t = supSt nw nj true pm) ∨ (∃ w j a pm, t = monSt w j a pm)) := by
+  rcases s with ⟨pc, l⟩ | ⟨pc, l⟩ | ⟨pc, l⟩ <;> cases pc <;> simp [pend] at h ⊢ <;>
+    unwind h <;> (try simp only [Option.some.injEq, Act.spawn.injEq] at h) <;>
+    (try obtain ⟨rfl, rfl⟩ := h) <;> simp_all [pend, supSt, monSt]
+
 end OptSys
