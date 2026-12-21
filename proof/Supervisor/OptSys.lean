@@ -354,11 +354,12 @@ macro "unwind " h:ident : tactic => `(tactic|
     | (rw [Option.bind_eq_some_iff] at $h:ident; obtain ⟨_, _, $h:ident⟩ := $h:ident)))
 
 attribute [local simp] Threads.supervisor_at Threads.monitor_at Threads.start_at Threads.prog
-  Core.STOP Core.CRASH Supervisor.Wire.PROBE
 
-theorem next_pend {s s' : St} (h : prog s = some (.next s')) : pend s' ≤ pend s := by
+theorem ncr_one {r : Core.Rec} (h : r.kind ≠ Core.CRASH) : ncr [r] = 0 := by simp [ncr, h]
+
+theorem next_pend {s s' : St} (h : prog s = some (.next s')) : pend s' = 0 ∧ pend s = 0 := by
   rcases s with ⟨pc, l⟩ | ⟨pc, l⟩ | ⟨pc, l⟩ <;> cases pc <;> simp [pend] at h ⊢ <;>
-    unwind h <;> (try simp only [Option.some.injEq, Act.next.injEq] at h) <;> (try subst h) <;> simp [pend, ncr] at *
+    unwind h <;> (try simp only [Option.some.injEq, Act.next.injEq] at h) <;> (try subst h) <;> simp [pend, ncr] at * <;> (try omega) <;> (rename_i hh; rw [hh]; decide)
 
 theorem put_pend {s s' : St} {m : Msg} (h : prog s = some (.put m s')) :
     pend s' = 0 ∧ pend s ≤ ncr (evsOf [m]) := by
@@ -379,5 +380,203 @@ theorem spawn_shape {s s' t : St} (h : prog s = some (.spawn t s')) :
   rcases s with ⟨pc, l⟩ | ⟨pc, l⟩ | ⟨pc, l⟩ <;> cases pc <;> simp [pend] at h ⊢ <;>
     unwind h <;> (try simp only [Option.some.injEq, Act.spawn.injEq] at h) <;>
     (try obtain ⟨rfl, rfl⟩ := h) <;> simp_all [pend, supSt, monSt]
+
+/-! ## What a reachable machine system holds -/
+
+open Supervisor.Sys in
+/-- In a reachable system every record queued is an event (no probe), at most `nj + 1 ≤ 65`
+crashes have been logged, and every monitor carries the system's `pm`. -/
+theorem reach_facts {nw nj pm : Int} (h0 : ∃ sh, Core.shell_new nw nj = some sh)
+    (hpm : pm ≤ 9223372036854775807) {p : Sys} (h : SReach nw nj pm p) :
+    (∀ q r, Msg.Rec r ∈ p.queues q → r.kind < Supervisor.Wire.PROBE) ∧
+    ncr (evsOf (p.queues 1)) ≤ 65 ∧ (∀ pc l, St.monitor pc l ∈ p.threads → l.pm = pm) := by
+  rcases reach_inv h0 hpm h with ⟨-, hB⟩ | ⟨c, ⟨hR, hC, hb⟩⟩
+  · have hO : ∀ n, OnlyRecs p (submits n) → (∀ q r, Msg.Rec r ∈ p.queues q → r.kind < Supervisor.Wire.PROBE) ∧
+        ncr (evsOf (p.queues 1)) ≤ 65 := by
+      intro n ⟨hq0, hqi⟩
+      refine ⟨fun q r hr => ?_, by rw [hqi 1 (by omega)]; simp [evsOf, ncr]⟩
+      by_cases hq : q = 0
+      · subst hq; rw [hq0] at hr
+        simp [submits] at hr; obtain ⟨_, _, rfl⟩ := hr; simp [Core.SUBMIT, Supervisor.Wire.PROBE]
+      · rw [hqi q hq] at hr; simp at hr
+    cases hB with
+    | s0 ht _ _ _ hO0 => exact ⟨(hO 0 (by simpa [submits] using hO0)).1, (hO 0 (by simpa [submits] using hO0)).2,
+        by intro pc l hm; rw [ht] at hm; simp at hm⟩
+    | s3 ht _ _ _ _ _ _ hO' => exact ⟨(hO _ hO').1, (hO _ hO').2, by intro pc l hm; rw [ht] at hm; simp at hm⟩
+    | s1 ht _ _ _ hO' => exact ⟨(hO _ hO').1, (hO _ hO').2, by intro pc l hm; rw [ht] at hm; simp at hm⟩
+    | s2 ht hO' => exact ⟨(hO _ hO').1, (hO _ hO').2, by intro pc l hm; rw [ht] at hm; simp at hm⟩
+    | s4 ht hO' => exact ⟨(hO _ hO').1, (hO _ hO').2, by intro pc l hm; rw [ht] at hm; simp at hm⟩
+  · obtain ⟨hcl, hk⟩ := reach_ncr hR
+    obtain ⟨L, hL, hev, -⟩ := hC.log
+    refine ⟨fun q r hr => ?_, ?_, hC.mpm⟩
+    · rcases Nat.lt_or_ge q 2 with hq | hq
+      · rcases (show q = 0 ∨ q = 1 by omega) with rfl | rfl
+        · have hm : Msg.Rec r ∈ c.inbox.map Msg.Rec := by rw [hC.queue]; simp [hr]
+          simp at hm; exact hk r hm
+        · rw [hL] at hr; simp at hr
+      · rw [hC.other q hq] at hr; simp at hr
+    · rw [hL, evsOf_logged, hev]
+      have h1 : ncr (tail (supv p.threads)) ≤ 1 := by
+        unfold tail; split <;> simp [ncr, List.countP_cons] <;> split <;> simp
+      have h2 := reach_nj hR
+      have h3 : ncr (INITr :: c.log ++ tail (supv p.threads)) = ncr c.log + ncr (tail (supv p.threads)) := by
+        simp [ncr, List.countP_cons, List.countP_append, INITr, INIT, Core.CRASH]
+      rw [h3]; omega
+
+/-! ## The relation between the two systems -/
+
+/-- Two lists related element by element. -/
+inductive All2 {α β : Type} (r : α → β → Prop) : List α → List β → Prop where
+  | nil : All2 r [] []
+  | cons {a : α} {b : β} {as : List α} {bs : List β} : r a b → All2 r as bs → All2 r (a :: as) (b :: bs)
+
+theorem All2.append {α β : Type} {r : α → β → Prop} {a c : List α} {b d : List β}
+    (h : All2 r a b) (h' : All2 r c d) : All2 r (a ++ c) (b ++ d) := by
+  induction h with
+  | nil => exact h'
+  | cons hx _ ih => exact .cons hx ih
+
+theorem All2.mono {α β : Type} {r r' : α → β → Prop} (hr : ∀ a b, r a b → r' a b) {as : List α} {bs : List β}
+    (h : All2 r as bs) : All2 r' as bs := by
+  induction h with
+  | nil => exact .nil
+  | cons hx _ ih => exact .cons (hr _ _ hx) ih
+
+theorem All2.split {α β : Type} {r : α → β → Prop} {l₁ l₂ : List α} {t : α} {ms : List β}
+    (h : All2 r (l₁ ++ t :: l₂) ms) :
+    ∃ m₁ s m₂, ms = m₁ ++ s :: m₂ ∧ All2 r l₁ m₁ ∧ r t s ∧ All2 r l₂ m₂ := by
+  induction l₁ generalizing ms with
+  | nil => cases h with | cons hx hr => exact ⟨[], _, _, rfl, .nil, hx, hr⟩
+  | cons a l₁ ih =>
+    cases h with
+    | cons hx hr =>
+      obtain ⟨m₁, s, m₂, rfl, h1, h2, h3⟩ := ih hr
+      exact ⟨_ :: m₁, s, m₂, rfl, .cons hx h1, h2, h3⟩
+
+theorem All2.nil_left {α β : Type} {r : α → β → Prop} {ms : List β} (h : All2 r [] ms) : ms = [] := by
+  cases h; rfl
+
+theorem All2.nil_right {α β : Type} {r : α → β → Prop} {ts : List α} (h : All2 r ts []) : ts = [] := by
+  cases h; rfl
+
+/-- A thread of the mixed system stands for a machine thread: a machine thread for itself, a
+code thread by `R`, with what it has received admissible: no probe, and no more crashes
+than `e` (the crashes logged) and the one it is about to log. -/
+def TR (F e : Nat) : TT → St → Prop
+  | .mach s', s => s' = s
+  | .code c, s => R F s c ∧ (∀ r ∈ c.rx, r.kind < Supervisor.Wire.PROBE) ∧ ncr c.rx ≤ e + pend s
+
+theorem TR.mono {F e e' : Nat} (he : e ≤ e') {t : TT} {s : St} (h : TR F e t s) : TR F e' t s := by
+  cases t with
+  | mach => exact h
+  | code c => exact ⟨h.1, h.2.1, by have := h.2.2; omega⟩
+
+abbrev MSys := Proc TT Msg
+
+/-- The mixed system: one action of one thread, machine or code. -/
+def MStep (F : Nat) (a a' : MSys) : Prop := Run (tprog F) Msg.q a a'
+
+def msys0 (nw nj pm : Int) : MSys :=
+  { threads := [.mach (.start .p0 { (default : startL) with nw, nj, pm })], queues := fun _ => [], aborted := false }
+
+inductive MReach (F : Nat) (nw nj pm : Int) : MSys → Prop where
+  | init : MReach F nw nj pm (msys0 nw nj pm)
+  | step {a a' : MSys} : MReach F nw nj pm a → MStep F a a' → MReach F nw nj pm a'
+
+/-- The mixed system `a` stands for the machine system `p`. -/
+def Rel (F : Nat) (a : MSys) (p : Supervisor.Sys.Sys) : Prop :=
+  a.queues = p.queues ∧ a.aborted = p.aborted ∧ All2 (TR F (ncr (evsOf (p.queues 1)))) a.threads p.threads
+
+/-! ## Spawned threads -/
+
+theorem R_sup (F : Nat) (nw nj : Int) (live : Bool) (pm : Int) :
+    R F (supSt nw nj live pm) ⟨7, [.int nw, .int nj, .bool live, .int pm], [], 0⟩ := by
+  refine ⟨[], rfl, fun O b hA hb => ?_⟩
+  simp only [List.nil_append, Nat.zero_add] at hA hb ⊢
+  obtain ⟨N, hN⟩ := sup_obs 0 F nw nj live pm O b hb hA.1 hA.2
+  refine ⟨N, ?_⟩
+  have : ∀ o : Option (List V × Fin), o.map (cat []) = o := fun o => by cases o <;> simp [cat]
+  rw [this]; exact hN
+
+theorem R_mon (F : Nat) (w j a pm : Int) (hpm : pm < 2 ^ 63) :
+    R F (monSt w j a pm) ⟨32, [.int w, .int j, .int a, .int pm], [], 0⟩ := by
+  refine ⟨[], rfl, fun O b _ _ => ⟨3, ?_⟩⟩
+  have : ∀ o : Option (List V × Fin), o.map (cat []) = o := fun o => by cases o <;> simp [cat]
+  rw [this]; simpa using monitor_obs w j a pm hpm O b F
+
+theorem TR_spawn {F e : Nat} {t : St}
+    (ht : (∃ nw nj pm, t = supSt nw nj true pm) ∨ (∃ w j a pm, t = monSt w j a pm))
+    (hpm : ∀ pc l, t = St.monitor pc l → l.pm < 2 ^ 63) : TR F e (codeOf t) t := by
+  rcases ht with ⟨nw, nj, pm, rfl⟩ | ⟨w, j, a, pm, rfl⟩
+  · exact ⟨R_sup F nw nj true pm, by simp, by simp [ncr]⟩
+  · have := hpm _ _ rfl
+    exact ⟨R_mon F w j a pm (by simpa using this), by simp, by simp [ncr]⟩
+
+/-! ## One step, either system -/
+
+/-- The successor `p'` of `p` when the thread between `l₁` and `l₂` does `a`. -/
+def Aft {σ : Type} (p p' : Proc σ Msg) (l₁ l₂ : List σ) : Option (Act σ Msg) → Prop
+  | none => p' = { p with aborted := true }
+  | some (.next s') => p' = { p with threads := l₁ ++ s' :: l₂ }
+  | some (.put m s') => p' = { p with threads := l₁ ++ s' :: l₂, queues := p.push m.q m }
+  | some (.get q k) => ∃ m rest s', p.queues q = m :: rest ∧ k m = some s' ∧
+      p' = { p with threads := l₁ ++ s' :: l₂, queues := p.pop q rest }
+  | some (.spawn t s') => p' = { p with threads := l₁ ++ s' :: l₂ ++ [t] }
+  | some .exit => p' = { p with threads := l₁ ++ l₂ }
+
+theorem run_cases {σ : Type} {pr : σ → Option (Act σ Msg)} {p p' : Proc σ Msg} (h : Run pr Msg.q p p') :
+    ∃ l₁ s l₂, p.aborted = false ∧ p.threads = l₁ ++ s :: l₂ ∧ Aft p p' l₁ l₂ (pr s) := by
+  cases h with
+  | next hab ht hs => exact ⟨_, _, _, hab, ht, by rw [hs]; rfl⟩
+  | put hab ht hs => exact ⟨_, _, _, hab, ht, by rw [hs]; rfl⟩
+  | get hab ht hs hq hk => exact ⟨_, _, _, hab, ht, by rw [hs]; exact ⟨_, _, _, hq, hk, rfl⟩⟩
+  | spawn hab ht hs => exact ⟨_, _, _, hab, ht, by rw [hs]; rfl⟩
+  | exit hab ht hs => exact ⟨_, _, _, hab, ht, by rw [hs]; rfl⟩
+  | abort hab ht hs => exact ⟨_, _, _, hab, ht, by rw [hs]; rfl⟩
+
+theorem run_of {σ : Type} {pr : σ → Option (Act σ Msg)} {p p' : Proc σ Msg} {l₁ l₂ : List σ} {s : σ}
+    (hab : p.aborted = false) (ht : p.threads = l₁ ++ s :: l₂) (h : Aft p p' l₁ l₂ (pr s)) :
+    Run pr Msg.q p p' := by
+  cases hs : pr s with
+  | none => rw [hs] at h; subst h; exact .abort hab ht hs
+  | some a =>
+    rw [hs] at h
+    cases a with
+    | next => subst h; exact .next hab ht hs
+    | put => subst h; exact .put hab ht hs
+    | get => obtain ⟨_, _, _, hq, hk, rfl⟩ := h; exact .get hab ht hs hq hk
+    | spawn => subst h; exact .spawn hab ht hs
+    | exit => subst h; exact .exit hab ht hs
+
+theorem evs_push {σ : Type} (p : Proc σ Msg) (m : Msg) :
+    evsOf ((p.push m.q m) 1) = evsOf (p.queues 1) ++ evsOf [m] := by
+  cases m <;> simp [Proc.push, Msg.q, evsOf, List.filterMap_append]
+
+theorem evs_pop0 {σ : Type} (p : Proc σ Msg) (rest : List Msg) : (p.pop 0 rest) 1 = p.queues 1 := by
+  simp [Proc.pop]
+
+/-! ## Silent machine steps -/
+
+theorem nexts_R {F : Nat} {s t : St} {c : CT} (hN : Nexts s t) (hR : R F s c) : R F t c := by
+  induction hN with
+  | refl => exact hR
+  | step hp _ ih => exact ih (R_next hp hR)
+
+theorem nexts_pend {s t : St} (hN : Nexts s t) : pend s ≤ pend t := by
+  induction hN with
+  | refl => exact Nat.le_refl _
+  | step hp _ ih => have := next_pend hp; omega
+
+theorem nexts_run {nw nj pm : Int} {s t : St} (hN : Nexts s t) : ∀ {p : Supervisor.Sys.Sys} {m₁ m₂ : List St},
+    Supervisor.Sys.SReach nw nj pm p → p.aborted = false → p.threads = m₁ ++ s :: m₂ →
+    ∃ p1, Supervisor.Sys.SReach nw nj pm p1 ∧ p1.threads = m₁ ++ t :: m₂ ∧ p1.queues = p.queues ∧
+      p1.aborted = false := by
+  induction hN with
+  | refl => intro p m₁ m₂ hp hab ht; exact ⟨p, hp, ht, rfl, hab⟩
+  | @step s₀ s₁ _ hs _ ih =>
+    intro p m₁ m₂ hp hab ht
+    have hS : Supervisor.Sys.SStep p { p with threads := m₁ ++ s₁ :: m₂ } := Run.next hab ht hs
+    obtain ⟨p1, h1, h2, h3, h4⟩ := ih (p := { p with threads := m₁ ++ s₁ :: m₂ }) (Supervisor.Sys.SReach.step hp hS) hab rfl
+    exact ⟨p1, h1, h2, h3, h4⟩
 
 end OptSys
