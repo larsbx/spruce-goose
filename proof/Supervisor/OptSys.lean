@@ -383,7 +383,7 @@ theorem spawn_shape {s s' t : St} (h : prog s = some (.spawn t s')) :
 
 /-! ## What a reachable machine system holds -/
 
-open Supervisor.Sys in
+open Supervisor.Sys Supervisor Supervisor.CoreRefines in
 /-- In a reachable system every record queued is an event (no probe), at most `nj + 1 ≤ 65`
 crashes have been logged, and every monitor carries the system's `pm`. -/
 theorem reach_facts {nw nj pm : Int} (h0 : ∃ sh, Core.shell_new nw nj = some sh)
@@ -578,5 +578,230 @@ theorem nexts_run {nw nj pm : Int} {s t : St} (hN : Nexts s t) : ∀ {p : Superv
     have hS : Supervisor.Sys.SStep p { p with threads := m₁ ++ s₁ :: m₂ } := Run.next hab ht hs
     obtain ⟨p1, h1, h2, h3, h4⟩ := ih (p := { p with threads := m₁ ++ s₁ :: m₂ }) (Supervisor.Sys.SReach.step hp hS) hab rfl
     exact ⟨p1, h1, h2, h3, h4⟩
+
+/-! ## The simulation -/
+
+section sim
+variable {F : Nat} {nw nj pm : Int}
+
+local notation "SR" => Supervisor.Sys.SReach nw nj pm
+
+theorem pm_lt (hpm : pm ≤ 9223372036854775807) (h0 : ∃ sh, Core.shell_new nw nj = some sh) {p : Supervisor.Sys.Sys}
+    (hp : SR p) (t : St) (ht : t ∈ p.threads) : ∀ pc l, t = St.monitor pc l → l.pm < 2 ^ 63 := by
+  intro pc l rfl
+  have := (reach_facts h0 hpm hp).2.2 pc l ht
+  have h2 : (2 : Int) ^ 63 = 9223372036854775808 := by rfl
+  rw [this, h2]; omega
+
+/-- A machine thread of the mixed system steps: the machine system does the same. -/
+theorem sim_mach (h0 : ∃ sh, Core.shell_new nw nj = some sh) (hpm : pm ≤ 9223372036854775807)
+    {a a' : MSys} {p : Supervisor.Sys.Sys} (hp : SR p) (hq : a.queues = p.queues) (hab : a.aborted = false)
+    (habp : p.aborted = false)
+    {l₁ l₂ : List TT} {m₁ m₂ : List St} {s : St} (ht : a.threads = l₁ ++ .mach s :: l₂)
+    (hpt : p.threads = m₁ ++ s :: m₂)
+    (h1 : All2 (TR F (ncr (evsOf (p.queues 1)))) l₁ m₁) (h2 : All2 (TR F (ncr (evsOf (p.queues 1)))) l₂ m₂)
+    (hA : Aft a a' l₁ l₂ ((prog s).map liftA)) : ∃ p', SR p' ∧ Rel F a' p' := by
+  have hall : ∀ {e : Nat} {x : TT} {y : St}, ncr (evsOf (p.queues 1)) ≤ e → TR F e x y →
+      All2 (TR F e) l₁ m₁ ∧ All2 (TR F e) l₂ m₂ := fun he _ =>
+    ⟨h1.mono fun _ _ h => h.mono he, h2.mono fun _ _ h => h.mono he⟩
+  cases hps : prog s with
+  | none =>
+    rw [hps] at hA; subst hA
+    let p' : Supervisor.Sys.Sys := { p with aborted := true }
+    have hS : Supervisor.Sys.SStep p p' := run_of habp hpt (by rw [hps]; rfl)
+    refine ⟨p', .step hp hS, by simp [p', hq], rfl, ?_⟩
+    simp only [p', ht, hpt]; exact h1.append (.cons rfl h2)
+  | some act =>
+    rw [hps] at hA
+    cases act with
+    | next s1 =>
+      subst hA
+      let p' : Supervisor.Sys.Sys := { p with threads := m₁ ++ s1 :: m₂ }
+      have hS : Supervisor.Sys.SStep p p' := run_of habp hpt (by rw [hps]; rfl)
+      exact ⟨p', .step hp hS, by simp [p', hq], by simp [p', habp, hab], h1.append (.cons rfl h2)⟩
+    | put m s1 =>
+      subst hA
+      let p' : Supervisor.Sys.Sys := { p with threads := m₁ ++ s1 :: m₂, queues := p.push m.q m }
+      have hS : Supervisor.Sys.SStep p p' := run_of habp hpt (by rw [hps]; rfl)
+      have he : ncr (evsOf (p.queues 1)) ≤ ncr (evsOf (p'.queues 1)) := by
+        simp only [p', evs_push, ncr_append]; omega
+      obtain ⟨g1, g2⟩ := hall he (x := .mach s1) (y := s1) rfl
+      refine ⟨p', .step hp hS, ?_, by simp [p', habp, hab], g1.append (.cons rfl g2)⟩
+      funext i; simp [p', Proc.push, hq]
+    | get q kk =>
+      obtain ⟨m, rest, s'', hqm, hk, rfl⟩ := hA
+      simp only [liftA, Option.map_eq_some_iff] at hk
+      obtain ⟨s1, hk, rfl⟩ := hk
+      have hq0 := (get_shape hps).1; subst hq0
+      let p' : Supervisor.Sys.Sys := { p with threads := m₁ ++ s1 :: m₂, queues := p.pop 0 rest }
+      have hS : Supervisor.Sys.SStep p p' := run_of habp hpt (by rw [hps]; exact ⟨m, rest, s1, by rw [← hq]; exact hqm, hk, rfl⟩)
+      have he : ncr (evsOf (p.queues 1)) ≤ ncr (evsOf (p'.queues 1)) := by simp [p', evs_pop0]
+      obtain ⟨g1, g2⟩ := hall he (x := .mach s1) (y := s1) rfl
+      refine ⟨p', .step hp hS, ?_, by simp [p', habp, hab], g1.append (.cons rfl g2)⟩
+      funext i; simp [p', Proc.pop, hq]
+    | spawn t s1 =>
+      subst hA
+      let p' : Supervisor.Sys.Sys := { p with threads := m₁ ++ s1 :: m₂ ++ [t] }
+      have hS : Supervisor.Sys.SStep p p' := run_of habp hpt (by rw [hps]; rfl)
+      have hp' : SR p' := .step hp hS
+      have hT : TR F (ncr (evsOf (p'.queues 1))) (codeOf t) t :=
+        TR_spawn (spawn_shape hps).2.2 (pm_lt hpm h0 hp' t (by simp [p']))
+      refine ⟨p', hp', by simp [p', hq], by simp [p', habp, hab], ?_⟩
+      have hm : TR F (ncr (evsOf (p.queues 1))) (.mach s1) s1 := rfl
+      exact (h1.append (.cons hm h2)).append (.cons hT .nil)
+    | exit =>
+      subst hA
+      let p' : Supervisor.Sys.Sys := { p with threads := m₁ ++ m₂ }
+      have hS : Supervisor.Sys.SStep p p' := run_of habp hpt (by rw [hps]; rfl)
+      exact ⟨p', .step hp hS, by simp [p', hq], by simp [p', habp, hab], h1.append h2⟩
+
+/-- A code thread of the mixed system steps: the machine system takes the twin's silent
+steps, then the same action. -/
+theorem sim_code (h0 : ∃ sh, Core.shell_new nw nj = some sh) (hpm : pm ≤ 9223372036854775807)
+    {a a' : MSys} {p : Supervisor.Sys.Sys} (hp : SR p) (hq : a.queues = p.queues) (hab : a.aborted = false)
+    (habp : p.aborted = false)
+    {l₁ l₂ : List TT} {m₁ m₂ : List St} {s : St} {c : CT} (ht : a.threads = l₁ ++ .code c :: l₂)
+    (hpt : p.threads = m₁ ++ s :: m₂)
+    (h1 : All2 (TR F (ncr (evsOf (p.queues 1)))) l₁ m₁) (h2 : All2 (TR F (ncr (evsOf (p.queues 1)))) l₂ m₂)
+    (hT : TR F (ncr (evsOf (p.queues 1))) (.code c) s)
+    (hA : Aft a a' l₁ l₂ (nextAct F c)) : ∃ p', SR p' ∧ Rel F a' p' := by
+  obtain ⟨hR, hkd, hcnt⟩ := hT
+  have hall : ∀ {e : Nat}, ncr (evsOf (p.queues 1)) ≤ e → All2 (TR F e) l₁ m₁ ∧ All2 (TR F e) l₂ m₂ := fun he =>
+    ⟨h1.mono fun _ _ h => h.mono he, h2.mono fun _ _ h => h.mono he⟩
+  have hE := (reach_facts h0 hpm hp).2.1
+  have hps1 := pend_le s
+  have hk : c.k + 1 < F := Classical.byContradiction fun hk => by
+    simp only [nextAct, hk, if_false, stuck, Aft] at hA
+    obtain ⟨_, _, _, _, h, _⟩ := hA; simp at h
+  have hAd : Adm c.rx := ⟨hkd, by omega⟩
+  obtain ⟨s1, hN, hM⟩ := code_step hR hAd hk
+  obtain ⟨p1, hp1, hpt1, hq1, hab1⟩ := nexts_run hN hp habp hpt
+  have hpe := nexts_pend hN
+  rcases hM with ⟨hps, hna⟩ | ⟨hps, hna⟩ | ⟨m, s', hps, hna, hR'⟩ | ⟨q, kk, hps, hna, hget⟩ |
+      ⟨t, s', hps, -, hna, hR'⟩
+  · -- abort
+    rw [hna] at hA; subst hA
+    let p' : Supervisor.Sys.Sys := { p1 with aborted := true }
+    have hS : Supervisor.Sys.SStep p1 p' := run_of hab1 hpt1 (by rw [hps]; rfl)
+    refine ⟨p', .step hp1 hS, by simp [p', hq, hq1], rfl, ?_⟩
+    simp only [p', ht, hpt1, hq1]
+    exact h1.append (.cons ⟨nexts_R hN hR, hkd, by omega⟩ h2)
+  · -- exit
+    rw [hna] at hA; subst hA
+    let p' : Supervisor.Sys.Sys := { p1 with threads := m₁ ++ m₂ }
+    have hS : Supervisor.Sys.SStep p1 p' := run_of hab1 hpt1 (by rw [hps]; rfl)
+    refine ⟨p', .step hp1 hS, by simp [p', hq, hq1], by simp [p', hab, hab1], ?_⟩
+    simp only [p', hq1]; exact h1.append h2
+  · -- put
+    rw [hna] at hA; subst hA
+    let p' : Supervisor.Sys.Sys := { p1 with threads := m₁ ++ s' :: m₂, queues := p1.push m.q m }
+    have hS : Supervisor.Sys.SStep p1 p' := run_of hab1 hpt1 (by rw [hps]; rfl)
+    have he : ncr (evsOf (p'.queues 1)) = ncr (evsOf (p.queues 1)) + ncr (evsOf [m]) := by
+      simp only [p', evs_push, ncr_append, hq1]
+    obtain ⟨g1, g2⟩ := hall (e := ncr (evsOf (p'.queues 1))) (by omega)
+    have hpp := put_pend hps
+    refine ⟨p', .step hp1 hS, ?_, by simp [p', hab, hab1], g1.append (.cons ⟨hR', hkd, ?_⟩ g2)⟩
+    · funext i; simp [p', Proc.push, hq, hq1]
+    · show ncr c.rx ≤ _ + pend s'; omega
+  · -- get
+    rw [hna] at hA
+    obtain ⟨m, rest, s'', hqm, hk', rfl⟩ := hA
+    obtain ⟨hq0, hp0, hkk⟩ := get_shape hps
+    subst hq0
+    cases m with
+    | Logged _ => simp at hk'
+    | Rec r =>
+      simp only [Option.some.injEq] at hk'; subst hk'
+      have hr : Msg.Rec r ∈ p1.queues 0 := by rw [hq1, ← hq, hqm]; simp
+      have hrk := (reach_facts h0 hpm hp1).1 0 r hr
+      have hr1 : ncr [r] ≤ 1 := by simp [ncr, List.countP_cons]; split <;> simp
+      have hAd' : Adm (c.rx ++ [r]) := ⟨by
+          intro x hx; simp only [List.mem_append, List.mem_singleton] at hx
+          rcases hx with hx | rfl
+          · exact hkd x hx
+          · exact hrk, by rw [ncr_append]; omega⟩
+      obtain ⟨s', hks, hR'⟩ := hget r hAd'
+      obtain ⟨r', hr', hpr⟩ := hkk _ _ hks
+      cases hr'
+      let p' : Supervisor.Sys.Sys := { p1 with threads := m₁ ++ s' :: m₂, queues := p1.pop 0 rest }
+      have hS : Supervisor.Sys.SStep p1 p' :=
+        run_of hab1 hpt1 (by rw [hps]; exact ⟨.Rec r, rest, s', by rw [hq1, ← hq]; exact hqm, hks, rfl⟩)
+      have he : ncr (evsOf (p'.queues 1)) = ncr (evsOf (p.queues 1)) := by simp [p', evs_pop0, hq1]
+      obtain ⟨g1, g2⟩ := hall (e := ncr (evsOf (p'.queues 1))) (by omega)
+      refine ⟨p', .step hp1 hS, ?_, by simp [p', hab, hab1], g1.append (.cons ⟨hR', ?_, ?_⟩ g2)⟩
+      · funext i; simp [p', Proc.pop, hq, hq1]
+      · intro x hx; simp only [List.mem_append, List.mem_singleton] at hx
+        rcases hx with hx | rfl
+        · exact hkd x hx
+        · exact hrk
+      · show ncr (c.rx ++ [r]) ≤ _ + pend s'; rw [ncr_append]; omega
+  · -- spawn
+    rw [hna] at hA; subst hA
+    let p' : Supervisor.Sys.Sys := { p1 with threads := m₁ ++ s' :: m₂ ++ [t] }
+    have hS : Supervisor.Sys.SStep p1 p' := run_of hab1 hpt1 (by rw [hps]; rfl)
+    have hp' : SR p' := .step hp1 hS
+    obtain ⟨hs0, hs1, hsh⟩ := spawn_shape hps
+    have hTs : TR F (ncr (evsOf (p'.queues 1))) (codeOf t) t := TR_spawn hsh (pm_lt hpm h0 hp' t (by simp [p']))
+    have he : ncr (evsOf (p'.queues 1)) = ncr (evsOf (p.queues 1)) := by simp [p', hq1]
+    obtain ⟨g1, g2⟩ := hall (e := ncr (evsOf (p'.queues 1))) (by omega)
+    refine ⟨p', hp', by simp [p', hq, hq1], by simp [p', hab, hab1], ?_⟩
+    have hTc : TR F (ncr (evsOf (p'.queues 1))) (.code { c with k := c.k + 1 }) s' :=
+      ⟨hR', hkd, by show ncr c.rx ≤ _ + pend s'; omega⟩
+    exact (g1.append (.cons hTc g2)).append (.cons hTs .nil)
+
+/-- **The simulation.** Every step of the mixed system is matched by steps of the machine
+system, and the relation is kept. -/
+theorem sim (h0 : ∃ sh, Core.shell_new nw nj = some sh) (hpm : pm ≤ 9223372036854775807)
+    {a a' : MSys} {p : Supervisor.Sys.Sys} (hp : SR p) (hr : Rel F a p) (hs : MStep F a a') :
+    ∃ p', SR p' ∧ Rel F a' p' := by
+  obtain ⟨hq, habe, hall⟩ := hr
+  obtain ⟨l₁, t, l₂, hab, ht, hA⟩ := run_cases hs
+  rw [ht] at hall
+  obtain ⟨m₁, s, m₂, hpt, h1, hT, h2⟩ := hall.split
+  have habp : p.aborted = false := by rw [← habe]; exact hab
+  cases t with
+  | mach s0 =>
+    cases hT
+    exact sim_mach h0 hpm hp hq hab habp ht hpt h1 h2 hA
+  | code c => exact sim_code h0 hpm hp hq hab habp ht hpt h1 h2 hT hA
+
+theorem mreach_rel (h0 : ∃ sh, Core.shell_new nw nj = some sh) (hpm : pm ≤ 9223372036854775807)
+    {a : MSys} (h : MReach F nw nj pm a) : ∃ p, SR p ∧ Rel F a p := by
+  induction h with
+  | init => exact ⟨_, .init, rfl, rfl, .cons rfl .nil⟩
+  | step _ hs ih =>
+    obtain ⟨p, hp, hr⟩ := ih
+    exact sim h0 hpm hp hr hs
+
+/-! ## The system theorems, for the optimized threads -/
+
+open Supervisor.Sys Supervisor Supervisor.CoreRefines in
+/-- **Safety, optimized.** No thread of the system whose supervisor, monitors and workers run
+as compiled at `-O2` ever aborts the program. -/
+theorem opt_safe (h0 : ∃ sh, Core.shell_new nw nj = some sh) (hpm : pm ≤ 9223372036854775807)
+    {a : MSys} (h : MReach F nw nj pm a) : a.aborted = false := by
+  obtain ⟨p, hp, -, hab, -⟩ := mreach_rel h0 hpm h
+  rw [hab]; exact sys_safe h0 hpm hp
+
+open Supervisor.Sys Supervisor Supervisor.CoreRefines in
+/-- **The output is a model behaviour, optimized.** -/
+theorem opt_refines (h0 : ∃ sh, Core.shell_new nw nj = some sh) (hpm : pm ≤ 9223372036854775807)
+    {a : MSys} (h : MReach F nw nj pm a) : a.queues 1 = [] ∨ ∃ log t evs, Replays (init nw.toNat nj.toNat) log t ∧
+      LogIs (a.queues 1) (INITr :: log ++ evs) ∧ evs.length ≤ 1 := by
+  obtain ⟨p, hp, hq, -, -⟩ := mreach_rel h0 hpm h
+  rw [hq]; exact sys_refines h0 hpm hp
+
+open Supervisor.Sys Supervisor Supervisor.CoreRefines in
+/-- **The end, optimized.** When every thread has returned, the trace is INIT, a model run,
+END; every job is done, no worker is busy or down, and no message is left. -/
+theorem opt_settled (h0 : ∃ sh, Core.shell_new nw nj = some sh) (hpm : pm ≤ 9223372036854775807)
+    {a : MSys} (h : MReach F nw nj pm a) (hend : a.threads = []) : ∃ c, Supervisor.Live.Reach nw nj c ∧
+      LogIs (a.queues 1) (INITr :: c.log ++ [ENDr]) ∧ a.queues 0 = [] ∧
+      allDone (abs c.sh.s) ∧ ∀ w, w < c.sh.s.slot.length → (abs c.sh.s).slot w = .idle := by
+  obtain ⟨p, hp, hq, -, hall⟩ := mreach_rel h0 hpm h
+  rw [hend] at hall
+  rw [hq]; exact sys_settled h0 hpm hp hall.nil_left
+
+end sim
 
 end OptSys
