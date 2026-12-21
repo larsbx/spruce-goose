@@ -462,7 +462,8 @@ OPT_THEOREMS = ("OptRefines.next_take_ok", "OptRefines.check_ok'", "OptRefines.d
                 "OptRefines.apply_crash", "OptRefines.apply_restart",
                 "OptCalls.receive_ok", "OptCalls.dispatch_ok",
                 "OptThreads.alpha_ev", "OptThreads.emit_call", "OptThreads.monitor_obs",
-                "OptSup.shellNew_ev", "OptSup.shellNew_abort", "OptSup.outer", "OptSup.sup_obs")
+                "OptSup.shellNew_ev", "OptSup.shellNew_abort", "OptSup.outer", "OptSup.sup_obs",
+                "OptSys.sim", "OptSys.opt_safe", "OptSys.opt_refines", "OptSys.opt_settled")
 # Every audited theorem by its full name.
 AUDITED = tuple(f"Supervisor.{t}" for t in THEOREMS) + OPT_THEOREMS
 STANDARD_AXIOMS = {"propext", "Classical.choice", "Quot.sound"}
@@ -658,6 +659,12 @@ LEAN_MUTANTS = (
      "  | false => exact recv_unknown n sh r σ C e hd (hf rfl)", "  | false => sorry", "audit"),
     ("lean-alpha-idle-down-swapped", "Supervisor/Wire.lean",
      "| .idle => -1 | .down => -2", "| .idle => -2 | .down => -1", "proof:CoreDriver"),
+    # the lift to the runtime: without the crash taken but not yet logged, the bound on what
+    # the optimized supervisor receives is not kept, and the simulation fails
+    ("lean-optsys-uncounted-crash", "Supervisor/OptSys.lean",
+     "ncr c.rx ≤ e + pend s\n", "ncr c.rx ≤ e\n", "proof:OptSys"),
+    ("lean-optsys-sorry", "Supervisor/OptSys.lean",
+     "    exact sim_mach h0 hpm hp hq hab habp ht hpt h1 h2 hA", "    sorry", "audit"),
 )
 
 
@@ -705,7 +712,7 @@ CORE_MUTANTS = (
 )
 
 PROOF_FILES = ("CoreRefines", "CoreDriver", "Shell", "Crash", "System", "Terminate", "OptRefines", "OptCalls",
-               "OptThreads", "OptSup")
+               "OptThreads", "OptSup", "OptSys")
 
 
 def core_caught(name: str, file: str, old: str, new: str, work: Path) -> bool:

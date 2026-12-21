@@ -843,16 +843,38 @@ log equals the `Threads` machine's (`mobs`), up to what an abort erases:
 and for any budget below the loop bound `F`. The unbounded `loop`s run on fuel `F`, and a run
 that uses `b < F` requests never exhausts it.
 
+**The whole system after optimization** (`OptSys.lean`). The per-thread equalities are lifted
+to `GooseRt.Run`. The mixed system runs `tprog F`: `start` as its machine, and every supervisor
+and monitor it spawns as code: a code thread's next action is the last request its observation
+makes with one more unit of budget (`nextAct`). The relation `Rel` pairs it with a machine
+system: equal queues, equal `aborted`, and threads paired one by one, a code thread with the
+machine thread it has caught up with (`R`). The supervisor's hypotheses on its messages are
+kept as part of the pairing: what it has received holds no probe, and no more crashes than the
+logged events show, plus the one taken but not yet logged (`pend`). The machine system bounds
+both: queue 0 holds only events (`reach_ncr`), and at most `nj + 1 ≤ 65` crashes are logged
+(`reach_facts`).
+
+| Theorem | Statement |
+|---|---|
+| `sim` | every step of the mixed system is matched by the twin's silent steps and the same action of the machine system, keeping `Rel` |
+| `opt_safe` | no thread of the optimized system ever aborts |
+| `opt_refines` | its Logged queue is INIT and a run of the model, as `sys_refines` |
+| `opt_settled` | when every thread has returned, the trace is INIT, a model run, END, and all work is done, as `sys_settled` |
+
+They hold for every fuel `F`: a code thread with `F` requests made stops, so every finite run
+is covered by a large enough `F`. Liveness and termination (`sys_terminates`) are not
+transferred: a code thread that has used its fuel does not step.
+
 **Not covered:** `main`, which has `start` inlined along with argument parsing, `collect` and
-the trace file, so `start` stays the model's entry thread. Also not covered: lifting the
-per-thread equalities to `GooseRt.Run`, so that the `sys_*` theorems hold of the optimized
-threads (next). And the source tree (`src.json`) is not yet related to `Core.lean` directly:
-source ≡ `Core` still rests on `goose2lean.py`.
+the trace file, so `start` stays the model's entry thread. And the source tree (`src.json`) is
+not yet related to `Core.lean` directly: source ≡ `Core` still rests on `goose2lean.py`.
 
 **Controls:** each breaks `OptRefines.lean` or `OptCalls.lean`:
 - the printer reading `i32` as 16 bits, and `<` as `≤`;
 - the core forgetting a crashed job, now also re-translated through the optimizer;
-- a `sorry` in `receive_ok`, refused by the axiom audit and by nanoda.
+- a `sorry` in `receive_ok`, refused by the axiom audit and by nanoda;
+- `OptSys.lean`: dropping the crash taken but not yet logged from the pairing breaks `sim`, and a
+  `sorry` in it is refused by the audit and nanoda.
 
 ## Next
 
@@ -881,10 +903,8 @@ stated semantics for the fragment. What remains is outside the model:
   translator and runtime model. The optimized core is proved against its translated source
   (above); code generation, gcc and the runtime stay tested (MBT, trace validation, and the
   Lean–Goose byte equality).
-- the optimized threads are proved one at a time (`monitor_obs`, `sup_obs`). Next is lifting
-  them to `GooseRt.Run`: a runtime whose code threads act by their observed request. Every run of
-  it is then matched by a machine run with the same queues, so `sys_safe`, `sys_refines` and
-  `sys_settled` carry over. The supervisor's message hypotheses come from the machine system's
-  invariants: queue 0 carries only records, and the crash count is bounded;
+- the optimized threads are lifted to `GooseRt.Run` (`OptSys`): safety, refinement and the
+  settled end hold of them. Transferring termination would need the fuel bound replaced by a
+  measure on the code threads' requests;
 - the optimized source tree against `Core.lean`: `GooseSem` already covers the subset, and proving
   `src.json ≡ Core` would retire `goose2lean.py` from the trusted base.

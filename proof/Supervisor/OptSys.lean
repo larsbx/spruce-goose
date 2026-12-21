@@ -671,7 +671,7 @@ theorem sim_code (h0 : ∃ sh, Core.shell_new nw nj = some sh) (hpm : pm ≤ 922
   have hE := (reach_facts h0 hpm hp).2.1
   have hps1 := pend_le s
   have hk : c.k + 1 < F := Classical.byContradiction fun hk => by
-    simp only [nextAct, hk, if_false, stuck, Aft] at hA
+    simp only [nextAct, hk, ite_false, stuck, Aft] at hA
     obtain ⟨_, _, _, _, h, _⟩ := hA; simp at h
   have hAd : Adm c.rx := ⟨hkd, by omega⟩
   obtain ⟨s1, hN, hM⟩ := code_step hR hAd hk
