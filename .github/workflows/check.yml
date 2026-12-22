@@ -10,9 +10,16 @@ permissions:
   contents: read
 
 jobs:
+  # `make check`, in two halves side by side: the checks, and the controls that show each
+  # of them can fail.
   check:
+    name: ${{ matrix.target }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [checks, controls]
     env:
       GOOSE: ${{ github.workspace }}/../goose/build/goose
     steps:
@@ -68,14 +75,14 @@ jobs:
       - name: Put Lean on PATH
         run: echo "$HOME/.lean-pinned/bin" >> "$GITHUB_PATH"
 
-      - name: make check
-        run: make check
+      - name: make ${{ matrix.target }}
+        run: make ${{ matrix.target }}
 
       - name: Upload evidence
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: evidence
+          name: evidence-${{ matrix.target }}
           path: |
             build/evidence/
             !build/evidence/controls/*/build/

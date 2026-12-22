@@ -19,7 +19,8 @@ has no recursion, so one store serves every activation.
 Faults are of two kinds: `abort`, which the debug build defines (a failed
 check: index out of range, overflow, failed `assert`), and `ub`, which it does
 not: an index or cast whose check bounds-check elimination removed (`nobc`)
-and whose operand is out of range. A theorem that a function never yields `ub`
+and whose operand is out of range. Running out of memory is neither: `pushU`, a push onto a
+growable array, always succeeds. A theorem that a function never yields `ub`
 is the statement that each elision was sound.
 -/
 
@@ -151,6 +152,7 @@ inductive E where
   | arrLit (es : List E)
   | eff (f : Fx) (args : List E)
   | push (cap : Nat) (lv x : E)
+  | pushU (lv x : E)
   | clear (lv : E)
   | loopE (b : E)
   deriving Inhabited, Repr
@@ -360,6 +362,9 @@ def ev (c : Calls) : E → Store → Res
       need (getAt (σ r) p >>= asArr) fun xs =>
         if xs.length < cap then need (setAt (σ r) p (.arr (xs ++ [xv]))) fun v => ret1 (upd σ r v) .unit
         else .error .abort
+  | .pushU lv x, σ => seqP c lv σ fun r p σ => seqV (ev c x σ) fun xv σ => need (deref σ xv) fun xv =>
+      need (getAt (σ r) p >>= asArr) fun xs =>
+        need (setAt (σ r) p (.arr (xs ++ [xv]))) fun v => ret1 (upd σ r v) .unit
   | .clear lv, σ => seqP c lv σ fun r p σ =>
       need (getAt (σ r) p >>= asArr) fun _ => need (setAt (σ r) p (.arr [])) fun v => ret1 (upd σ r v) .unit
   | .loopE b, σ => need (asInt (σ FUEL)) fun n => loopF (ev c b) n.toNat σ

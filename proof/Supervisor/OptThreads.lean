@@ -83,6 +83,18 @@ def oobs (n sp : Nat) (args : List V) (O : List Core.Rec) (b F : Nat) : Option (
       | .error .abort => some ([], .abort)
       | .error _ => none
 
+def encL (m : Logged) : V := encMsg (.Logged m)
+
+/-- The store `main`'s segment starts on: the Logged messages it will receive, its budget
+and the bound of its loop. -/
+def σm (O : List Logged) (b F : Nat) : Store := GS.upd (σ0 [] b F) ORC (.arr (O.map encL))
+
+/-- The segment on `args`, run with budget `b` and loop bound `F`. -/
+def mainRun (n : Nat) (args : List V) (O : List Logged) (b F : Nat) : Option Res :=
+  match CoreOpt.prog 0 with
+  | none => none
+  | some (ps, body) => (bindAll (σm O b F) ps (argv args)).map (ev (calls CoreOpt.prog n) body)
+
 def norm (r : List V × Fin) : List V × Fin := if r.2 = .abort then ([], .abort) else r
 
 /-- Both defined, and the same actions. -/

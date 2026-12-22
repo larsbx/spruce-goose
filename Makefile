@@ -5,7 +5,7 @@ export CC ?= gcc
 QUINT = cd spec && npx --no-install quint
 SRC = $(wildcard src/*.goose)
 
-.PHONY: all quint-tools quint-tools-test fetch-apalache spec verify live live-large build unit mbt cover tv ptv proof controls check clean \
+.PHONY: all quint-tools quint-tools-test fetch-apalache spec verify live live-large build unit mbt cover tv ptv proof controls checks check clean \
         solver solver-partition solver-accounting solver-controls
 
 all: check
@@ -104,7 +104,9 @@ proof: build/mbt quint-tools
 controls: build/mbt quint-tools fetch-apalache proof
 	python3 tools/spruce.py controls --instance=small --jobs=3 --runs=6 --seed=1 --steps=30
 
-check: spec verify live unit mbt cover tv ptv proof controls
+# CI runs the two halves side by side.
+checks: spec verify live unit mbt cover tv ptv proof
+check: checks controls
 
 clean:
 	rm -rf build

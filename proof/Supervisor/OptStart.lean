@@ -9,8 +9,8 @@ prints that block as it stands (`CoreOpt.sp6`), its parameters the three variabl
 machine `start` in `Threads.lean`: a SUBMIT for each job, then the supervisor's spawn.
 There is no hypothesis: on arguments that make `j as i32` abort, both sides abort.
 
-What `main` does before the block (parse its arguments) and after it (drain the Logged
-queue, write the trace) is not covered.
+`OptMain.lean` continues `main` after the block, through `collect`. Parsing the arguments and
+writing the trace are not covered.
 -/
 
 set_option linter.unusedVariables false
@@ -28,13 +28,13 @@ def submit (j : Int) : Msg := .Rec ⟨Core.SUBMIT, -1, j⟩
 def jobs (i m : Nat) : List V := (List.range' i m).map fun j : Nat => .int (j : Int)
 
 /-- What follows the loop: the supervisor's spawn, as the block's value. -/
-def spawnE : E := .eff (.spawn 7) [.var 403, .var 404, .lit (.bool true), .var 405]
+def spawnE : E := .eff (.spawn 7) [.var 404, .var 405, .lit (.bool true), .var 406]
 
 /-- The block's variables and the thread's reserved slots. -/
 structure SS (nw nj pm : Int) (b : Nat) (pre : List V) (σ : Store) : Prop where
-  nw : σ 403 = .int nw
-  nj : σ 404 = .int nj
-  pm : σ 405 = .int pm
+  nw : σ 404 = .int nw
+  nj : σ 405 = .int nj
+  pm : σ 406 = .int pm
   bud : σ BUDGET = .int b
   log : σ LOG = .arr pre
 
@@ -45,7 +45,7 @@ def Iter (nw nj pm : Int) (pre : List V) (j : Int) (r : Res) : Option Int → Na
   | some _, b + 1 => ∃ σ', r = .ok (.v .unit, σ') ∧ SS nw nj pm b (pre ++ [rqPut 0 (encMsg (submit j))]) σ'
 
 theorem body_ev (c : Calls) {nw nj pm : Int} {b : Nat} {pre : List V} {σ : Store} (h : SS nw nj pm b pre σ) (j : Int)
-    {o : Option Int} (ho : ckI 32 j = o) : Iter nw nj pm pre j (ev c CoreOpt.sp6_b0 (GS.upd σ 406 (.int j))) o b := by
+    {o : Option Int} (ho : ckI 32 j = o) : Iter nw nj pm pre j (ev c CoreOpt.sp6_b0 (GS.upd σ 407 (.int j))) o b := by
   subst ho
   obtain ⟨h1, h2, h3, h4, h5⟩ := h
   by_cases hf : -(2 ^ 31 : Int) ≤ j ∧ j < 2 ^ 31
@@ -113,17 +113,17 @@ theorem obsR_caught {sp : Nat} {r : Res} {x : List V × Fin} (h : obsR r = some 
 theorem start_obs (n F : Nat) (nw nj pm : Int) (O : List Core.Rec) (b : Nat) :
     ∃ N, Eqv (oobs n 6 [.int nw, .int nj, .int pm] O b F) (mobs N (startSt nw nj pm) O b) := by
   let σ1 : Store := GS.upd (GS.upd (GS.upd (σ0 O b F) 400 (.int nw)) 401 (.int nj)) 402 (.int pm)
-  let σ2 : Store := GS.upd (GS.upd (GS.upd σ1 403 (.int nw)) 404 (.int nj)) 405 (.int pm)
+  let σ2 : Store := GS.upd (GS.upd (GS.upd σ1 404 (.int nw)) 405 (.int nj)) 406 (.int pm)
   let l : startL := { (default : startL) with nw := nw, nj := nj, pm := pm, j_i := 0, j_end := nj }
   obtain ⟨N, x, y, hx, hy, hn⟩ := sim_next (s := startSt nw nj pm) (s' := .start .p3 l) rfl
     (loop_sim (nw := nw) (nj := nj) (pm := pm)
-      (body := fun v σ => ev (calls CoreOpt.prog n) CoreOpt.sp6_b0 (GS.upd σ 406 v)) (calls CoreOpt.prog n) O
+      (body := fun v σ => ev (calls CoreOpt.prog n) CoreOpt.sp6_b0 (GS.upd σ 407 v)) (calls CoreOpt.prog n) O
       (fun h j _ ho => body_ev _ h j ho) nj.toNat 0 b σ2 [] l (by omega)
       ⟨by simp [σ2, GS.upd], by simp [σ2, GS.upd], by simp [σ2, GS.upd],
         by simp [σ2, σ1, σ0, GS.upd, BUDGET, LOG, ORC], by simp [σ2, σ1, σ0, GS.upd, LOG]⟩ rfl rfl rfl rfl rfl)
   have hj : (iota nj).map V.int = jobs 0 nj.toNat := by simp [iota, jobs, List.range_eq_range']
   have he : ev (calls CoreOpt.prog n) CoreOpt.sp6.2 σ1 = caught 6 (seqV (loop (fun v σ =>
-      ev (calls CoreOpt.prog n) CoreOpt.sp6_b0 (GS.upd σ 406 v)) (jobs 0 nj.toNat) σ2)
+      ev (calls CoreOpt.prog n) CoreOpt.sp6_b0 (GS.upd σ 407 v)) (jobs 0 nj.toNat) σ2)
         fun _ σ => ev (calls CoreOpt.prog n) spawnE σ) := by
     rw [← hj]; rfl
   refine ⟨N, x, y, ?_, by simpa [cat] using hy, hn⟩
