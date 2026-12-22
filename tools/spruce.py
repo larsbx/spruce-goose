@@ -30,6 +30,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -462,7 +463,14 @@ OPT_THEOREMS = ("OptRefines.next_take_ok", "OptRefines.check_ok'", "OptRefines.d
                 "OptRefines.apply_crash", "OptRefines.apply_restart",
                 "OptCalls.receive_ok", "OptCalls.dispatch_ok",
                 "OptThreads.alpha_ev", "OptThreads.emit_call", "OptThreads.monitor_obs",
-                "OptSup.shellNew_ev", "OptSup.shellNew_abort", "OptSup.outer", "OptSup.sup_obs")
+                "OptSup.shellNew_ev", "OptSup.shellNew_abort", "OptSup.outer", "OptSup.sup_obs", "OptStart.start_obs",
+                # the threads composed: a stuttering bisimulation, and the sys_* theorems across it
+                "GooseLift.lift_reach", "GooseLift.lift_reach_conv", "GooseLift.lift_acc",
+                "GooseLift.lift_step", "OptSystem.local_sup", "OptSystem.accepts_iff",
+                "OptSystem.opt_sim", "OptSystem.opt_sim_conv", "OptSystem.opt_fuel",
+                "OptSystem.opt_safe", "OptSystem.opt_no_fault", "OptSystem.opt_refines",
+                "OptSystem.opt_settled", "OptSystem.opt_terminates",
+                "OptSystem.opt_no_infinite_run", "OptSystem.opt_progress")
 # Every audited theorem by its full name.
 AUDITED = tuple(f"Supervisor.{t}" for t in THEOREMS) + OPT_THEOREMS
 STANDARD_AXIOMS = {"propext", "Classical.choice", "Quot.sound"}
@@ -506,8 +514,10 @@ OPT_SPECS = ("decode", "apply", "check", "receive", "dispatch", "next_take")
 # One program: the core's specializations and the threads'. Variables are renumbered
 # densely per file: the core's keep the ids its proofs name (from 56), the threads' sit
 # above them (from 200), so one store keeps them apart.
-OPT_CORE = ("CoreOpt", "src/core.goose,src/shell.goose", *OPT_SPECS, "worker", "monitor", "emit",
-            "supervisor", "--queues=Rec,Logged", "--varbase=src/core.goose:56,src/shell.goose:200")
+# `start` survives only as the block inlined into `main`, whose variables start at 400.
+OPT_CORE = ("CoreOpt", "src/core.goose,src/shell.goose,src/system.goose", *OPT_SPECS, "worker", "monitor", "emit",
+            "supervisor", "--inline=main:start", "--queues=Rec,Logged",
+            "--varbase=src/core.goose:56,src/shell.goose:200,src/system.goose:400")
 
 
 def opt_translate(root: Path = ROOT, printer: Path = AST2LEAN, what: tuple = OPT_CORE) -> tuple[str | None, str]:
@@ -556,6 +566,12 @@ def lean_audit(proof: Path) -> tuple[bool, str]:
              for name, axs in re.findall(r"'([\w.']+)' (?:depends on axioms: \[(.*?)\]|does not depend)", log)}
     ok = code == 0 and set(found) == set(AUDITED) and all(v <= STANDARD_AXIOMS for v in found.values())
     return ok, log
+
+
+def opt_diff(proof: Path) -> tuple[bool, str]:
+    """Execute the optimized threads against their machines (proof/OptDiff.lean)."""
+    code, log = run(["lake", "env", "lean", "--run", "OptDiff.lean"], timeout=300, cwd=proof)
+    return code == 0, log
 
 
 def lean_kernels(proof: Path) -> tuple[bool, str]:
@@ -640,8 +656,19 @@ MUTANTS = (
 )
 
 
+# The optimized supervisor's restart (specialization 7 of CoreOpt.lean): when, and the put.
+RESTARTS = "(.bin .ge 0 (.var 250) (.lit (.int (0 : Int))))"
+RESTART_PUT = "(.eff (.qput 0) [(.mk 0 [(.lit (.int (4 : Int))), (.var 250), (.lit (.int (-1 : Int)))])])"
+# The two halves of the inlined `start` (specialization 6): the SUBMITs, the supervisor's spawn.
+SUBMITS = "(.forN 406 (.var 404) sp6_b0)"
+SPAWN_SUP = "(.eff (.spawn 7) [(.var 403), (.var 404), (.lit (.bool true)), (.var 405)])"
+
+
 # Lean mutants, anchors in proof/ under the same exactly-once rule:
 #   "proof:<File>"  the model or a fairness assumption is wrong: `lake build` fails in that file;
+#   "differs:<File>" an optimized thread is wrong and the source is not, as if the optimizer or
+#                   the printer had erred: that file fails, and OptDiff.lean executes a
+#                   difference, so the proof did not merely reject an equivalent tree;
 #   "audit"         a `sorry`: the build passes, the axiom audit and nanoda both refuse it;
 #   "lean"          the proofs still build, the Lean trace fails conformance. (A Lean α
 #                   mutant used to land here; since `alpha_spec` it fails in CoreDriver.lean.)
@@ -658,6 +685,28 @@ LEAN_MUTANTS = (
      "  | false => exact recv_unknown n sh r σ C e hd (hf rfl)", "  | false => sorry", "audit"),
     ("lean-alpha-idle-down-swapped", "Supervisor/Wire.lean",
      "| .idle => -1 | .down => -2", "| .idle => -2 | .down => -1", "proof:CoreDriver"),
+    ("lean-lift-sorry", "Supervisor/OptSystem.lean", "      exact mobs_acc hz\n", "      sorry\n", "audit"),
+    *((f"opt-{name}", "Supervisor/CoreOpt.lean", old, new, "differs:OptSup") for name, old, new in (
+        ("restart-not-sent", f"[{RESTART_PUT}] (.lit .unit)", "[] (.lit .unit)"),
+        ("restart-sent-after-dispatch",
+         f"(.blk [(.ite {RESTARTS} (.blk [{RESTART_PUT}] (.lit .unit)) (.lit .unit))] (.loopE sp7_b12))",
+         f"(.blk [(.loopE sp7_b12)] (.ite {RESTARTS} (.blk [{RESTART_PUT}] (.lit .unit)) (.lit .unit)))"),
+        ("finished-ignores-restarts", "(.bin .eq 0 (.fld (.var 214) 2) (.lit (.int (0 : Int))))",
+         "(.lit (.bool true))"),
+        ("spawn-args-swapped", "(.eff (.spawn 32) [(.var 262), (.var 263),",
+         "(.eff (.spawn 32) [(.var 263), (.var 262),"),
+        ("worker-not-spawned", "(.eff (.spawn 32) [(.var 262), (.var 263), (.var 264), (.var 203)])",
+         "(.lit .unit)"),
+        ("take-logged-refused", "(.mk 0 [(.var 265), (.lit (.bool true)),",
+         "(.mk 0 [(.var 265), (.lit (.bool false)),"),
+        ("refusal-logged-accepted", "(.decl [252] (.var 249))", "(.decl [252] (.lit (.bool true)))"),
+        ("end-logged-as-stop", "(.mk 0 [(.lit (.int (7 : Int)))", "(.mk 0 [(.lit (.int (6 : Int)))"),
+    )),
+    *((f"opt-start-{name}", "Supervisor/CoreOpt.lean", old, new, "differs:OptStart") for name, old, new in (
+        ("spawns-before-submitting", f"{SUBMITS}] {SPAWN_SUP}", f"{SPAWN_SUP}] {SUBMITS}"),
+        ("submits-job-zero", "(.cast 32 true (.var 406))", "(.lit (.int (0 : Int)))"),
+        ("sizes-swapped", "(.eff (.spawn 7) [(.var 403), (.var 404),", "(.eff (.spawn 7) [(.var 404), (.var 403),"),
+    )),
 )
 
 
@@ -705,7 +754,7 @@ CORE_MUTANTS = (
 )
 
 PROOF_FILES = ("CoreRefines", "CoreDriver", "Shell", "Crash", "System", "Terminate", "OptRefines", "OptCalls",
-               "OptThreads", "OptSup")
+               "OptThreads", "OptSup", "OptStart", "GooseLift", "OptSystem")
 
 
 def core_caught(name: str, file: str, old: str, new: str, work: Path) -> bool:
@@ -818,6 +867,24 @@ def partial_mutants(obs: list[tuple[int, int, int]], workers: int) -> dict[str, 
     }
 
 
+LEAN_JOBS = min(3, os.cpu_count() or 1)     # one `lake build` alone is mostly one long file
+
+
+def lean_caught(name: str, file: str, old: str, new: str, detector: str, a, work: Path) -> bool:
+    """Build a mutated copy of proof/; whether `detector` (see LEAN_MUTANTS) refuses it."""
+    proof = work / name / "proof"
+    mutate(ROOT / "proof", proof, file, old, new)
+    code, log = run(["lake", "build"], timeout=900, cwd=proof)
+    if detector.startswith("proof:"):
+        return code != 0 and f"Supervisor/{detector[6:]}.lean" in log
+    if detector.startswith("differs:"):      # refused by the proof, and really different
+        return code != 0 and f"Supervisor/{detector[8:]}.lean" in log and "differs: " in opt_diff(proof)[1]
+    if detector == "audit":          # both axiom gates must refuse it on their own
+        return code == 0 and not lean_audit(proof)[0] and not lean_kernels(proof)[0]
+    la = argparse.Namespace(**{**vars(a), "driver": proof / ".lake" / "build" / "bin" / "lean_model"})
+    return code == 0 and any(not lean_case(x, la, a.bin, work / name)[0] for x in range(a.seed, a.seed + a.runs))
+
+
 def cmd_controls(a) -> int:
     work, escaped = Path(a.work) / "controls", 0
     work.mkdir(parents=True, exist_ok=True)
@@ -838,27 +905,18 @@ def cmd_controls(a) -> int:
         caught = [x for x in fcfgs if unfair(x, a, bin_dir, work / name)]
         escaped += not caught
         print(f"fairness mutant {name}: {'caught ' + str(caught) if caught else 'ESCAPED'}")
-    for name, file, old, new, detector in LEAN_MUTANTS:
-        proof = work / name / "proof"
-        mutate(ROOT / "proof", proof, file, old, new)
-        code, log = run(["lake", "build"], timeout=900, cwd=proof)
-        if detector.startswith("proof:"):
-            caught = code != 0 and f"Supervisor/{detector[6:]}.lean" in log
-        elif detector == "audit":    # both axiom gates must refuse it on their own
-            caught = code == 0 and not lean_audit(proof)[0] and not lean_kernels(proof)[0]
-        else:
-            la = argparse.Namespace(**{**vars(a), "driver": proof / ".lake" / "build" / "bin" / "lean_model"})
-            caught = code == 0 and any(not lean_case(x, la, a.bin, work / name)[0] for x in seeds)
-        escaped += not caught
-        print(f"mutant {name}: {'caught by ' + detector if caught else 'ESCAPED'}")
+    # Each builds its own copy of proof/, so they run side by side.
+    with ThreadPoolExecutor(LEAN_JOBS) as pool:
+        for (name, *_, detector), caught in zip(LEAN_MUTANTS, pool.map(lambda m: lean_caught(*m, a, work), LEAN_MUTANTS)):
+            escaped += not caught
+            print(f"mutant {name}: {'caught by ' + detector if caught else 'ESCAPED'}", flush=True)
+        for (name, *_), caught in zip(CORE_MUTANTS, pool.map(lambda m: core_caught(*m, work), CORE_MUTANTS)):
+            escaped += not caught
+            print(f"mutant {name}: {'caught by code-to-model proof' if caught else 'ESCAPED'}", flush=True)
     for name, file, old, new in REFINEMENT_MUTANTS:
         caught = refinement_caught(name, file, old, new, work)
         escaped += not caught
         print(f"mutant {name}: {'caught by refinement proof' if caught else 'ESCAPED'}")
-    for name, file, old, new in CORE_MUTANTS:
-        caught = core_caught(name, file, old, new, work)
-        escaped += not caught
-        print(f"mutant {name}: {'caught by code-to-model proof' if caught else 'ESCAPED'}")
     ok, log = mbt_case(a.seed, a, a.bin, work)
     if not ok:
         print(f"baseline MBT trace failed; cannot derive trace mutants\n{log}")
@@ -981,6 +1039,10 @@ def main(argv=None) -> int:
         print(f"lean kernels (leanchecker, nanoda): {checked.group(0) if ok and checked else 'FAIL'}")
         if not ok:
             print(log)
+            return 1
+        ok, log = opt_diff(ROOT / "proof")
+        print(log.strip() if ok else f"optimized threads against their machines: FAIL\n{log}")
+        if not ok:
             return 1
         return report("lean seed", lean_case, range(a.seed, a.seed + a.runs), a)
     if a.cmd == "tv":

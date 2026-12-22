@@ -103,8 +103,8 @@ macro_rules
       argv, bindAll, effect, perform, logs, rqPut, encMsg, encRec, Msg.q, ev, seqV, seqS, seqL, seqP, need,
       ret1, deref, asBool, asInt, asArr, bop, fits, upd, LOG, ORC, BUDGET, FUEL, Core.COMPLETE, Core.CRASH, failure, Alternative.failure, $xs,*])
 
-theorem monitor_obs (w job attempt pm : Int) (hpm : pm < 2 ^ 63) (O : List Core.Rec) (b F : Nat) :
-    Eqv (oobs 2 32 [.int w, .int job, .int attempt, .int pm] O b F)
+theorem monitor_obs (n : Nat) (w job attempt pm : Int) (hpm : pm < 2 ^ 63) (O : List Core.Rec) (b F : Nat) :
+    Eqv (oobs (n + 2) 32 [.int w, .int job, .int attempt, .int pm] O b F)
         (mobs 3 (monSt w job attempt pm) O b) := by
   by_cases hp : 0 < pm
   · have h0 : pm ≠ 0 := by omega

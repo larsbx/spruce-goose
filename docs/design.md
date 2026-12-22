@@ -271,6 +271,8 @@ structured `violation` status and a nonempty trace, rather than accepting any no
 | shell fairness: dispatch deferred after a Complete, RESTART never sent (the books closed without it) | live replay fails while the safety replay passes |
 | partial-log reduction: outcome logs of unconstrained, non-canonical model behaviors | each must be *accepted* |
 | optimized core: printer reads `i32` as 16 bits, or `<` as `≤`; core forgets a crashed job; `sorry` in `receive_ok` | `OptRefines.lean` / `OptCalls.lean` fail to build; the `sorry` is refused by the axiom audit and nanoda |
+| `lean-lift-sorry` (`sorry` in `local_sup`, the lifting's premise) | axiom audit and `nanoda`, each on its own |
+| `opt-*`: eight edits of the optimized supervisor and three of the entry thread in `CoreOpt.lean`, source unchanged (listed under "The optimized threads, running together") | `OptSup.lean` or `OptStart.lean` fails to build, *and* `OptDiff.lean` executes a run on which the mutant and the machine differ |
 
 A mutant's anchor text must occur exactly once. Otherwise a refactor could silently turn a mutant
 back into the unmutated program.
@@ -539,7 +541,7 @@ rather than the model; the byte equality with Goose is the part that tests the i
   elaborator:
   - `leanchecker` replays every module in Lean's kernel;
   - `nanoda`, an independent kernel written in Rust and shipped in the pinned toolchain, checks the
-    exported closure of the twenty-two main theorems (3,712 declarations) with only the standard
+    exported closure of every audited theorem (`AUDITED` in `tools/spruce.py`; 5,818 declarations) with only the standard
     axioms permitted, so a `sorry` fails there as well. `lean4lean`, also shipped, cannot read
     this Lean version's `.olean` files, so it is not used;
 - the wire codec in `Wire.lean`, which is not proved; conformance exercises it.
@@ -843,16 +845,122 @@ log equals the `Threads` machine's (`mobs`), up to what an abort erases:
 and for any budget below the loop bound `F`. The unbounded `loop`s run on fuel `F`, and a run
 that uses `b < F` requests never exhausts it.
 
-**Not covered:** `main`, which has `start` inlined along with argument parsing, `collect` and
-the trace file, so `start` stays the model's entry thread. Also not covered: lifting the
-per-thread equalities to `GooseRt.Run`, so that the `sys_*` theorems hold of the optimized
-threads (next). And the source tree (`src.json`) is not yet related to `Core.lean` directly:
-source ≡ `Core` still rests on `goose2lean.py`.
+**The entry thread** (`OptStart.lean`). The optimizer leaves `start` only as a block inlined into
+`main`. That block is closed: it reads three of `main`'s variables, by value, and writes none.
+`ast2lean.py --inline=main:start` prints it as it stands, with those three as its parameters. It
+refuses a block that is not the only copy, or that reads the host's variables through a reference
+or could write them. `start_obs` shows the block makes the requests of the machine `start`: a
+SUBMIT per job, then the supervisor's spawn. It has no hypotheses: where `j as i32` aborts, both
+sides abort.
+
+**Not covered:** the rest of `main`: argument parsing before the block; `collect`,
+`thread_wait` and the trace file after it. And the source tree (`src.json`) is
+not yet related to `Core.lean` directly: source ≡ `Core` still rests on `goose2lean.py`.
 
 **Controls:** each breaks `OptRefines.lean` or `OptCalls.lean`:
 - the printer reading `i32` as 16 bits, and `<` as `≤`;
 - the core forgetting a crashed job, now also re-translated through the optimizer;
 - a `sorry` in `receive_ok`, refused by the axiom audit and by nanoda.
+
+## The optimized threads, running together
+
+`sup_obs`, `monitor_obs` and `start_obs` speak of one thread and a fixed list of messages.
+`OptSystem.lean` runs the optimized threads together under `GooseRt.Run`, the runtime `System.lean` uses,
+unchanged.
+
+**The optimized system** (`OStep`). A code thread is a specialization, its arguments, the
+records `O` it has received, and the number `k` of requests it has made. Its next action is
+request `k + 1` of `oobs` on `O`, run on loop fuel `φ k`. A return is `exit`. *Everything else is
+`none`, the runtime's abort*: a failed check, an elided check out of range, a stuck term, or fuel
+spent without a request. So a proof that the system never aborts excludes them all.
+
+The queues hold the same `Msg` as the source system's, so the `sys_*` statements transfer word
+for word. A record that code puts on a queue is decoded to `Msg` by `decMsg`. That is not
+trusted: `decMsg_sound` shows it accepts only exact encodings, and anything else aborts.
+
+**The lifting** (`GooseLift.lean`) is generic, and imports only `GooseRt`. Its premise `Local`
+relates one thread of each system, in any context the machine system can reach:
+- `act`: either the machine takes a silent step and the threads stay related, or both take the
+  same action into related threads (whatever record a `get` delivers), or both abort;
+- `fin`: a related machine thread takes finitely many silent steps in a row;
+- `inv`: the invariant is kept by machine steps.
+
+From it, for thread lists of any length and any interleaving:
+
+| Theorem | Statement |
+|---|---|
+| `lift_reach` | every run of the first system is matched by a run of the machines, ending with related threads, equal queues and equal abort flag |
+| `lift_reach_conv` | and conversely |
+| `lift_acc` | if the machines terminate, so does the first system |
+| `lift_step` | if a related machine configuration can step, so can the first system's |
+
+Each runtime case is covered once, here: FIFO `put` and `get`, `spawn` (the child is related
+too), `exit`, `abort`, and a `get` on an empty queue, which blocks both sides because the queues
+are equal. Silent steps occur only in the machines, which is why `fin` is needed.
+
+**The instance** (`local_sup`) discharges `sup_obs`'s hypotheses about `O` instead of assuming
+them. `Hist` ties each supervisor's received records to the machine system's own invariant: they
+are records and not probes, and their crashes number at most `nj ≤ 64`, far below 2³¹ − 1.
+
+| Theorem | Statement, for every `nw`, `nj` that `shell_new` accepts and `pm` in `i64` |
+|---|---|
+| `opt_sim`, `opt_sim_conv` | each system's runs are matched by the other's, with the same queues |
+| `opt_safe` | nothing aborts, in any interleaving |
+| `opt_no_fault` | every running thread has a next action: no `.ub`, no stuck term, no spent fuel |
+| `opt_refines`, `opt_settled` | the output is a model run, as `sys_refines` and `sys_settled` |
+| `opt_terminates`, `opt_no_infinite_run`, `opt_progress` | every run is finite and none deadlocks |
+| `opt_fuel` | the fuel does not matter: any two schedules reach the same configurations |
+
+**Premises.** `nw`, `nj` and `pm` are as in the `sys_*` theorems. The one new hypothesis is
+`∀ k, k < φ k`: request `k + 1` gets more than `k` units of loop fuel. `φ k = k + 1` meets it, and
+by `opt_fuel` every other such choice gives the same system. Call depth is `d + 2` for any `d`.
+
+**Trust.** The lifting adds no axiom. It rests on:
+- the entry: the process starts as `main`'s inlined `start` block, on `nw`, `nj` and `pm`. That
+  `main` reaches the block once, on the arguments it parsed and with no request before it, is read
+  off the tree, not proved. So is what `main` does with the Logged queue afterwards. The theorems
+  describe that queue as the sequence of messages put on it, as `sys_*` do;
+- `ast2lean.py` (with `--inline`), the patch's dump, `GooseSem` and `GooseRt`; code generation,
+  gcc and the runtime;
+- `goose2lean.py`, but for less than before. No translated *code* occurs in these statements,
+  except in two places: the premise that `shell_new` accepts the sizes, which `accepts_iff` turns
+  into `1 ≤ nw ≤ 16 ∧ 1 ≤ nj ≤ 64`, and `opt_settled`, which speaks of the core's final state. The
+  others use only the declarations of the message types and `INIT`. An error in the translated
+  code could make the proofs fail, but not make these statements say something else;
+- one modelling choice in `OStep`: a thread's next action is its next *logged* request, replayed
+  from the start on the records received. This is sound for a thread that shares no memory with
+  others, which `GooseRt` already assumes (arguments are copied, queues carry values).
+
+**Controls.** Eight mutants edit the optimized supervisor and leave the source alone, as if the
+optimizer or the printer had erred: a restart not sent, or sent only after dispatching; the loop
+guard ignoring pending restarts; the spawn's worker and job swapped, or the spawn dropped; a take
+logged as refused; a refusal logged as accepted; END logged as STOP. Three more edit the entry
+thread: the supervisor spawned before the SUBMITs, every SUBMIT naming job 0, and `nw` and `nj`
+swapped in the spawn.
+
+`OptSup.lean` and `OptStart.lean` name the shape of the tree, so they would reject an equivalent
+rewriting too, and their failure alone shows little. Each mutant must therefore also *differ*:
+`OptDiff.lean` executes both sides of `sup_obs` on nine scripts, and of `start_obs` on three
+sizes, at every budget (164 observations, all equal on the real tree), and must find a run on
+which they disagree. A last control puts a `sorry` in `local_sup`.
+
+### Reuse of Lean-Goose
+
+`larsbx/lean-goose` (read at `0a9d412`) was examined as a source of Goose semantics. It has none
+to import. Its Lean files formalize the *Lean kernel's* expressions (scope, substitution, typing,
+conversion) as a specification for a checker written in Goose. They have no semantics of Goose
+programs, queues or threads.
+
+Reuse is possible in the other direction, and is acyclic: `GooseRt.lean` and `GooseSem.lean`
+import nothing, `GooseLift.lean` imports only `GooseRt`, and all three compile as they stand on
+Lean-Goose's toolchain (Lean 4.34.1; this repository pins 4.37.0). `ast2lean.py` prints 4 of the
+20 functions tried from its `reference/checker.goose`. The others need string literals, `while`,
+`-=`, or arrays without a capacity, which `GooseSem` does not model.
+
+Two dependencies would be circular, and are ruled out:
+- importing Lean-Goose here while it imports these modules;
+- using its checker in place of `nanoda`. That checker is compiled by the same Goose compiler
+  whose output these proofs are about, so it would not be independent evidence.
 
 ## Next
 
@@ -879,12 +987,11 @@ stated semantics for the fragment. What remains is outside the model:
 - refinement from Goose to the model: proved for the whole program's source, the functional
   core and the threads of `shell.goose`, with overflow and capacity checks, through the stated
   translator and runtime model. The optimized core is proved against its translated source
-  (above); code generation, gcc and the runtime stay tested (MBT, trace validation, and the
-  Lean–Goose byte equality).
-- the optimized threads are proved one at a time (`monitor_obs`, `sup_obs`). Next is lifting
-  them to `GooseRt.Run`: a runtime whose code threads act by their observed request. Every run of
-  it is then matched by a machine run with the same queues, so `sys_safe`, `sys_refines` and
-  `sys_settled` carry over. The supervisor's message hypotheses come from the machine system's
-  invariants: queue 0 carries only records, and the crash count is bounded;
+  (above), and the optimized entry block, supervisor and monitors are proved running together; code
+  generation, gcc and the runtime stay tested (MBT, trace validation, and the Lean–Goose byte
+  equality).
+- the rest of the optimized `main`. `collect` needs a `Logged` consumer in the runtime model, whose
+  output queue is so far only written; argument parsing and the trace file need strings, `u8` and
+  file I/O in `GooseSem`;
 - the optimized source tree against `Core.lean`: `GooseSem` already covers the subset, and proving
   `src.json ≡ Core` would retire `goose2lean.py` from the trusted base.

@@ -58,5 +58,31 @@ class Print(unittest.TestCase):
                 pr().e(n)
 
 
+class Inlined(unittest.TestCase):
+    """`--inline`: a block the optimizer left inside another function, printed on its own."""
+
+    def doc(self, *stmts, spec=6, host=1):
+        block = {"k": "InlineBlock", "spec": spec, "fn": "g", "t": "i32",
+                 "body": {"k": "Block", "stmts": [{"k": "VarDecl", "defs": [3], "inits": [var(2, "i32")]}, *stmts],
+                          "tail": var(3, "i32")}}
+        return {"vars": [*VARS, {"id": 3, "type": "i32"}],
+                "specs": [{"id": 0, "name": "main", "file": "m.goose", "params": [],
+                           "body": {"k": "Block", "stmts": [block] * host, "tail": None}}, *SPECS]}
+
+    def test_parameters_are_the_variables_read_from_the_host(self):
+        s = A.inlined(self.doc(), "main", "g")
+        self.assertEqual((s["id"], s["params"], s["file"], s["body"]["k"]), (6, [2], "m.goose", "InlineBlock"))
+
+    def test_refusals(self):
+        write = {"k": "Assign", "op": "=", "lval": var(2, "i32"), "rhs": lit(1)}
+        borrow = {"k": "Unary", "op": "&", "a": var(2, "i32"), "t": "i32&"}
+        for doc in (self.doc(host=0), self.doc(host=2),          # not exactly one copy
+                    self.doc(spec=7),                            # also emitted on its own
+                    self.doc(var(1, "S&")),                      # reads a reference
+                    self.doc(write), self.doc(borrow)):          # could change the host
+            with self.assertRaises(A.Refused):
+                A.inlined(doc, "main", "g")
+
+
 if __name__ == "__main__":
     unittest.main()
