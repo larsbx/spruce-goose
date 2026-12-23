@@ -101,7 +101,7 @@ proof: build/mbt quint-tools
 	python3 tools/spruce.py lean --instance=small  --jobs=3 --runs=5  --seed=1   --steps=30
 	python3 tools/spruce.py lean --instance=medium --jobs=5 --runs=10 --seed=100 --steps=60
 
-controls: build/mbt quint-tools fetch-apalache proof
+controls: build/mbt build/system quint-tools fetch-apalache proof
 	python3 tools/spruce.py controls --instance=small --jobs=3 --runs=6 --seed=1 --steps=30
 
 # CI runs the two halves side by side.
