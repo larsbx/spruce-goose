@@ -470,7 +470,11 @@ OPT_THEOREMS = ("OptRefines.next_take_ok", "OptRefines.check_ok'", "OptRefines.d
                 "OptSystem.opt_sim", "OptSystem.opt_sim_conv", "OptSystem.opt_fuel",
                 "OptSystem.opt_safe", "OptSystem.opt_no_fault", "OptSystem.opt_refines",
                 "OptSystem.opt_settled", "OptSystem.opt_terminates",
-                "OptSystem.opt_no_infinite_run", "OptSystem.opt_progress")
+                "OptSystem.opt_no_infinite_run", "OptSystem.opt_progress",
+                # the same, with the optimized `main` draining the Logged queue
+                "OptMain.main_start", "OptMain.main_gets", "OptMain.main_done",
+                "OptWhole.main_safe", "OptWhole.main_trace", "OptWhole.main_terminates",
+                "OptWhole.main_no_infinite_run", "OptWhole.main_progress", "OptWhole.main_settled")
 # Every audited theorem by its full name.
 AUDITED = tuple(f"Supervisor.{t}" for t in THEOREMS) + OPT_THEOREMS
 STANDARD_AXIOMS = {"propext", "Classical.choice", "Quot.sound"}
@@ -514,9 +518,10 @@ OPT_SPECS = ("decode", "apply", "check", "receive", "dispatch", "next_take")
 # One program: the core's specializations and the threads'. Variables are renumbered
 # densely per file: the core's keep the ids its proofs name (from 56), the threads' sit
 # above them (from 200), so one store keeps them apart.
-# `start` survives only as the block inlined into `main`, whose variables start at 400.
+# `start` survives only as the block inlined into `main`, whose variables start at 400. It is
+# printed on its own, and within `main`'s statements from `start` through `collect`.
 OPT_CORE = ("CoreOpt", "src/core.goose,src/shell.goose,src/system.goose", *OPT_SPECS, "worker", "monitor", "emit",
-            "supervisor", "--inline=main:start", "--queues=Rec,Logged",
+            "supervisor", "--inline=main:start", "--segment=main:start:collect", "--queues=Rec,Logged",
             "--varbase=src/core.goose:56,src/shell.goose:200,src/system.goose:400")
 
 
@@ -569,7 +574,7 @@ def lean_audit(proof: Path) -> tuple[bool, str]:
 
 
 def opt_diff(proof: Path) -> tuple[bool, str]:
-    """Execute the optimized threads against their machines (proof/OptDiff.lean)."""
+    """Execute the optimized threads against what they should do (proof/OptDiff.lean)."""
     code, log = run(["lake", "env", "lean", "--run", "OptDiff.lean"], timeout=300, cwd=proof)
     return code == 0, log
 
@@ -660,8 +665,11 @@ MUTANTS = (
 RESTARTS = "(.bin .ge 0 (.var 250) (.lit (.int (0 : Int))))"
 RESTART_PUT = "(.eff (.qput 0) [(.mk 0 [(.lit (.int (4 : Int))), (.var 250), (.lit (.int (-1 : Int)))])])"
 # The two halves of the inlined `start` (specialization 6): the SUBMITs, the supervisor's spawn.
-SUBMITS = "(.forN 406 (.var 404) sp6_b0)"
-SPAWN_SUP = "(.eff (.spawn 7) [(.var 403), (.var 404), (.lit (.bool true)), (.var 405)])"
+SUBMITS = "(.forN 407 (.var 405) sp6_b0)"
+SPAWN_SUP = "(.eff (.spawn 7) [(.var 404), (.var 405), (.lit (.bool true)), (.var 406)])"
+
+# `collect`'s test of a message's kind, in `main` (specialization 0).
+LOGGED_KIND = "(.bin .ne 0 (.fld (.fld (.var 414) 0) 0)"
 
 
 # Lean mutants, anchors in proof/ under the same exactly-once rule:
@@ -704,8 +712,18 @@ LEAN_MUTANTS = (
     )),
     *((f"opt-start-{name}", "Supervisor/CoreOpt.lean", old, new, "differs:OptStart") for name, old, new in (
         ("spawns-before-submitting", f"{SUBMITS}] {SPAWN_SUP}", f"{SPAWN_SUP}] {SUBMITS}"),
-        ("submits-job-zero", "(.cast 32 true (.var 406))", "(.lit (.int (0 : Int)))"),
-        ("sizes-swapped", "(.eff (.spawn 7) [(.var 403), (.var 404),", "(.eff (.spawn 7) [(.var 404), (.var 403),"),
+        ("submits-job-zero", "(.cast 32 true (.var 407))", "(.lit (.int (0 : Int)))"),
+        ("sizes-swapped", "(.eff (.spawn 7) [(.var 404), (.var 405),", "(.eff (.spawn 7) [(.var 405), (.var 404),"),
+    )),
+    *((f"opt-collect-{name}", "Supervisor/CoreOpt.lean", old, new, "differs:OptMain") for name, old, new in (
+        ("drains-the-wrong-queue", "(.eff (.qget 1) [])", "(.eff (.qget 0) [])"),
+        ("runs-past-end", f"{LOGGED_KIND} (.lit (.int (7 : Int))))", f"{LOGGED_KIND} (.lit (.int (6 : Int))))"),
+        ("records-init", f"{LOGGED_KIND} (.lit (.int (-1 : Int))))", "(.lit (.bool true))"),
+        ("step-fields-swapped", "(.fld (.fld (.var 414) 0) 1), (.fld (.fld (.var 414) 0) 2)",
+         "(.fld (.fld (.var 414) 0) 2), (.fld (.fld (.var 414) 0) 1)"),
+        ("arrays-swapped", "[(.decl [411] (.addr (.var 408))), (.decl [412] (.addr (.var 409)))",
+         "[(.decl [411] (.addr (.var 409))), (.decl [412] (.addr (.var 408)))"),
+        ("counts-accepted", "(.and (.not (.fld (.var 414) 1))", "(.and (.fld (.var 414) 1)"),
     )),
 )
 
@@ -754,7 +772,7 @@ CORE_MUTANTS = (
 )
 
 PROOF_FILES = ("CoreRefines", "CoreDriver", "Shell", "Crash", "System", "Terminate", "OptRefines", "OptCalls",
-               "OptThreads", "OptSup", "OptStart", "GooseLift", "OptSystem")
+               "OptThreads", "OptSup", "OptStart", "GooseLift", "OptSystem", "OptMain", "OptWhole")
 
 
 def core_caught(name: str, file: str, old: str, new: str, work: Path) -> bool:

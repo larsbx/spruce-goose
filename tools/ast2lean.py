@@ -11,6 +11,9 @@ is wanted is read through (`E.val`), as the checker's implicit dereference does.
 
 `--inline=HOST:FN` also prints FN where the optimizer left it only as a block inlined
 into HOST: the block as it stands, its parameters the variables it reads from HOST.
+`--segment=HOST:FN:LAST` prints HOST's own statements from the one whose value is FN's
+inlined block through LAST's, under HOST's id, with parameters as above. What they
+declare is their result, read off the store.
 """
 import json
 import sys
@@ -46,6 +49,7 @@ class Printer:
         self.ren = None       # original id -> printed id; None: collect the ids used
         self.seen = []        # (file of the specialization printing it, id)
         self.file = None
+        self.printed = {}     # a block printed as a definition of its own: node -> its name
 
     def v(self, i):
         """A variable id as printed: renumbered densely from --varbase, in order of id."""
@@ -162,6 +166,8 @@ class Printer:
         b, a = n["builtin"], n["args"]
         if b == "assert":
             return f"(.assert {self.e(a[0])})"
+        if b == "push" and n["cap"] < 0 and a[0]["t"].rstrip("&").endswith("[>..]"):
+            return f"(.pushU {self.e(a[0])} {self.value(a[1])})"
         if b == "push":
             return f"(.push {self.cap(n)} {self.e(a[0])} {self.value(a[1])})"
         if b == "clear":
@@ -260,6 +266,8 @@ class Printer:
         return f"(.inc {width(n['lval']['t'])} ({d} : Int) {self.e(n['lval'])})"
 
     def n_InlineBlock(self, n, t):
+        if id(n) in self.printed:
+            return self.printed[id(n)]
         return f"(.inl {n['spec']} {self.e(n['body'])})"
 
 
@@ -273,10 +281,39 @@ def nodes(n):
             yield from nodes(x)
 
 
+def closed(doc, host, what, part):
+    """The variables `part` of `host` reads but does not declare: its parameters. A part that
+    could change what it does not declare is refused: it may read those variables only by
+    value, and may not write them."""
+    ns, types = list(nodes(part)), {v["id"]: v["type"] for v in doc["vars"]}
+    bound = {i for n in ns for i in (*n.get("defs", ()), *(n[k] for k in ("binder",) if k in n),
+                                     *((n["var"], n["ivar"]) if n.get("k") == "ForLoop" else ()))}
+    params = sorted({n["var"] for n in ns if n.get("k") == "Ident" and n["var"] is not None} - bound)
+    if any(types[i] not in (*WIDTH, "bool") for i in params):
+        raise Refused(f"{what} reads {host}'s variables other than by value")
+    places = [n["lval"] for n in ns if "lval" in n] + [n["a"] for n in ns if n.get("k") == "Unary" and n["op"] == "&"]
+    if any(m.get("var") in params for p in places for m in nodes(p)):
+        raise Refused(f"{what} may write {host}'s variables")
+    return params
+
+
+def segment(doc, host, first, last):
+    """`host`'s statements from the declaration by `first`'s inlined block through `last`'s."""
+    def at(ss, fn):
+        return [i for i, s in enumerate(ss) if s.get("k") == "VarDecl" and s["inits"]
+                and s["inits"][0].get("k") == "InlineBlock" and s["inits"][0]["fn"] == fn]
+    found = [(s, n["stmts"][i:j + 1]) for s in doc["specs"] if s["name"] == host for n in nodes(s["body"])
+             if n.get("k") == "Block" for i in at(n["stmts"], first) for j in at(n["stmts"], last) if i <= j]
+    if len(found) != 1:
+        raise Refused(f"{len(found)} segments of {host} from {first} through {last}")
+    [(s, stmts)] = found
+    body = {"k": "Block", "t": None, "stmts": stmts, "tail": None}
+    return {"id": s["id"], "name": f"{host}, from {first} through {last}", "file": s["file"],
+            "params": closed(doc, host, f"{first} through {last}", body), "body": body}
+
+
 def inlined(doc, host, fn):
-    """The one block of `fn` inlined into `host`, as a specialization. A block that could
-    give anything but its value back to `host` is refused: it may read `host`'s variables
-    only by value, and may not write them."""
+    """The one block of `fn` inlined into `host`, as a specialization."""
     found = [(s, n) for s in doc["specs"] if s["name"] == host
              for n in nodes(s["body"]) if n.get("k") == "InlineBlock" and n["fn"] == fn]
     if len(found) != 1:
@@ -284,17 +321,8 @@ def inlined(doc, host, fn):
     [(s, block)] = found
     if block["spec"] in {x["id"] for x in doc["specs"]}:
         raise Refused(f"{fn} is also a specialization of its own")
-    ns, types = list(nodes(block)), {v["id"]: v["type"] for v in doc["vars"]}
-    bound = {i for n in ns for i in (*n.get("defs", ()), *(n[k] for k in ("binder",) if k in n),
-                                     *((n["var"], n["ivar"]) if n.get("k") == "ForLoop" else ()))}
-    params = sorted({n["var"] for n in ns if n.get("k") == "Ident" and n["var"] is not None} - bound)
-    if any(types[i] not in (*WIDTH, "bool") for i in params):
-        raise Refused(f"{fn} reads {host}'s variables other than by value")
-    places = [n["lval"] for n in ns if "lval" in n] + [n["a"] for n in ns if n.get("k") == "Unary" and n["op"] == "&"]
-    if any(m.get("var") in params for p in places for m in nodes(p)):
-        raise Refused(f"{fn} may write {host}'s variables")
     return {"id": block["spec"], "name": f"{fn}, inlined into {host}", "file": s["file"],
-            "params": params, "body": block}
+            "params": closed(doc, host, fn, block), "body": block}
 
 
 def main(path, module, ns, file, *names):
@@ -310,6 +338,7 @@ def main(path, module, ns, file, *names):
     if missing:
         raise Refused(f"no specialization of {sorted(missing)}")
     specs += [inlined(doc, *opt["inline"].split(":"))] if "inline" in opt else []
+    specs += [segment(doc, *opt["segment"].split(":"))] if "segment" in opt else []
     out = [f"import Supervisor.{base.split(':')[0] if base else 'GooseSem'}", "",
            f"/-! Generated by tools/ast2lean.py from `goose --ast-json` ({doc['stage']}) of `{file}`;",
            "do not edit. Each definition is one specialization: its parameters and body. -/", "",
@@ -329,6 +358,7 @@ def main(path, module, ns, file, *names):
     for s in specs:
         pr.prefix, pr.bodies, pr.nbodies = f"sp{s['id']}", [], 0
         body = pr.e(s["body"])
+        pr.printed[id(s["body"])] = f"sp{s['id']}.2"      # where a later one contains it
         for name, term in pr.bodies:
             out += [f"/-- A loop body of specialization {s['id']}. -/", f"def {name} : E :=", f"  {term}", ""]
         out += [f"/-- `{s['name']}`, specialization {s['id']}. -/",

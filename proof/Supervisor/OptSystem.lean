@@ -11,7 +11,7 @@ receives makes the requests its machine makes. This file runs those trees under
 arguments, the messages it has received and the number of requests it has made, and its
 next action is the request `GooseSem` logs next. No thread is assumed to behave like its
 machine: `Threads.prog` does not occur in the definition. The process starts as the block
-of `start` that the optimizer inlines into `main`; the rest of `main` is not covered.
+of `start` that the optimizer inlines into `main`; `OptWhole.lean` adds `main`'s `collect`.
 
 `local_sup` proves the premise of `GooseLift`, one thread at a time, so its simulations
 apply to every interleaving; the `opt_*` theorems are the `sys_*` theorems about the
@@ -80,30 +80,38 @@ and made `k` requests. -/
 inductive OSt where
   | code (sp : Nat) (args : List V) (O : List Core.Rec) (k : Nat)
 
-/-- The action a logged request asks for, by a thread that goes on as `s`, or as `r x` on
-receiving `x`. A spawn starts the specialization it names, on the arguments it gives. -/
-def request (s : OSt) (r : Core.Rec → OSt) : V → Option (Act OSt Msg)
+/-- The action a logged request asks for, by a thread that goes on as `s`, or as `r m` on
+receiving `m`. A spawn starts the specialization it names, on the arguments it gives. -/
+def request {σ : Type} (t : OSt → σ) (s : σ) (r : Msg → Option σ) : V → Option (Act σ Msg)
   | .tag 0 [.int q, v] => match decMsg v with
       | some m => if (m.q : Int) = q then some (.put m s) else none
       | none => none
-  | .tag 1 [.int sp, .tup vs] => some (.spawn (.code sp.toNat vs [] 0) s)
-  | .tag 2 [.int q] => some (.get q.toNat fun m => match m with
-      | .Rec x => some (r x)
-      | _ => none)
+  | .tag 1 [.int sp, .tup vs] => some (.spawn (t (.code sp.toNat vs [] 0)) s)
+  | .tag 2 [.int q] => some (.get q.toNat r)
   | _ => none
 
-/-- The next action of `code sp args O k`: run the tree on the messages `O` with a budget
-of `k` requests, call depth `d` and loop bound `F`. The request after the `k`-th is the
-action. Everything else that is not a return is `none`, which ends the program: an abort,
-undefined behaviour, a stuck term, and a run that spends its loop bound with no request.
-So a proof that the system never aborts excludes all of them. -/
-def codeAct (d F sp : Nat) (args : List V) (O : List Core.Rec) (k : Nat) : Option (Act OSt Msg) :=
-  match oobs d sp args O k F with
+/-- The next action of a thread that has made `k` requests and, run with that budget, shows
+`x`: the request after the `k`-th. Everything else that is not a return is `none`, which ends
+the program: an abort, undefined behaviour, a stuck term, and a run that spends its loop
+bound with no request. So a proof that the system never aborts excludes all of them. -/
+def nextAct {σ : Type} (t : OSt → σ) (x : Option (List V × Fin)) (k : Nat) (s : σ) (r : Msg → Option σ) :
+    Option (Act σ Msg) :=
+  match x with
   | some (log, .halt) => match log.drop k with
-      | [rq] => request (.code sp args O (k + 1)) (fun x => .code sp args (O ++ [x]) (k + 1)) rq
+      | [rq] => request t s r rq
       | _ => none
   | some (_, .exit) => some .exit
   | _ => none
+
+/-- `code sp args O k` on receiving a message: it takes only a `Rec`. -/
+def got (sp : Nat) (args : List V) (O : List Core.Rec) (k : Nat) : Msg → Option OSt
+  | .Rec x => some (.code sp args (O ++ [x]) k)
+  | _ => none
+
+/-- The next action of `code sp args O k`: run the tree on the messages `O` with a budget
+of `k` requests, call depth `d` and loop bound `F`. -/
+def codeAct (d F sp : Nat) (args : List V) (O : List Core.Rec) (k : Nat) : Option (Act OSt Msg) :=
+  nextAct id (oobs d sp args O k F) k (.code sp args O (k + 1)) (got sp args O (k + 1))
 
 /-- The optimized system's program, at call depth `d + 2` and loop bound `φ k` for a
 thread's `k+1`-th request. -/
@@ -463,8 +471,8 @@ theorem norm_ne {x : List V × Fin} {l : List V} {f : Fin} (hf : f ≠ .abort) (
 
 theorem act_halt {d F sp : Nat} {args : List V} {O : List Core.Rec} {pre : List V} {rq : V}
     (h : oobs d sp args O pre.length F = some (pre ++ [rq], .halt)) : codeAct d F sp args O pre.length =
-      request (.code sp args O (pre.length + 1)) (fun x => .code sp args (O ++ [x]) (pre.length + 1)) rq := by
-  simp [codeAct, h]
+      request id (.code sp args O (pre.length + 1)) (got sp args O (pre.length + 1)) rq := by
+  simp [codeAct, nextAct, h]
 
 /-- The machine starts a thread only as `Starts` says. -/
 theorem spawn_starts {nw nj pm : Int} (h0 : ∃ sh, Core.shell_new nw nj = some sh) (hpm : pm ≤ 9223372036854775807)
@@ -558,7 +566,7 @@ theorem local_sup (d : Nat) (φ : Nat → Nat) (hφ : ∀ k, k < φ k) {nw nj pm
         simp only [mobs, hp] at hz; cases hz
         have := norm_abort hn
         obtain ⟨x1, x2⟩ := x; cases this
-        right; simp only [oprog, codeAct, hx]; exact .abort
+        right; simp only [oprog, codeAct, nextAct, hx]; exact .abort
       | some a =>
         cases a with
         | next s' =>
@@ -603,7 +611,7 @@ theorem local_sup (d : Nat) (φ : Nat → Nat) (hφ : ∀ k, k < φ k) {nw nj pm
         | exit =>
           simp only [mobs, hp] at hz; cases hz
           have := norm_ne (by simp) hn; subst this
-          right; simp only [oprog, codeAct, hx]; exact .exit
+          right; simp only [oprog, codeAct, nextAct, hx]; exact .exit
 
 /-! ## The loop bound and the call depth are immaterial -/
 
@@ -663,8 +671,8 @@ theorem codeAct_norm {d d' F F' sp k : Nat} {args : List V} {O : List Core.Rec} 
   by_cases hf : f = .abort
   · subst hf
     have := norm_abort hn.symm
-    obtain ⟨l', f'⟩ := x'; cases this; simp only [codeAct, h, h']
-  · have := norm_ne hf hn.symm; subst this; simp only [codeAct, h, h']
+    obtain ⟨l', f'⟩ := x'; cases this; simp only [codeAct, nextAct, h, h']
+  · have := norm_ne hf hn.symm; subst this; simp only [codeAct, nextAct, h, h']
 
 /-- A related thread acts the same at every call depth from 2 and every loop bound above
 the requests it has made. -/

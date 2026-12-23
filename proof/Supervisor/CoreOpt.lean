@@ -152,11 +152,23 @@ def sp33 : List Nat × E :=
 
 /-- A loop body of specialization 6. -/
 def sp6_b0 : E :=
-  (.blk [(.eff (.qput 0) [(.mk 0 [(.lit (.int (0 : Int))), (.lit (.int (-1 : Int))), (.cast 32 true (.var 406))])])] (.lit .unit))
+  (.blk [(.eff (.qput 0) [(.mk 0 [(.lit (.int (0 : Int))), (.lit (.int (-1 : Int))), (.cast 32 true (.var 407))])])] (.lit .unit))
 
 /-- `start, inlined into main`, specialization 6. -/
 def sp6 : List Nat × E :=
-  ([400, 401, 402], (.inl 6 (.blk [(.decl [403] (.var 400)), (.decl [404] (.var 401)), (.decl [405] (.var 402)), (.forN 406 (.var 404) sp6_b0)] (.eff (.spawn 7) [(.var 403), (.var 404), (.lit (.bool true)), (.var 405)]))))
+  ([400, 401, 402], (.inl 6 (.blk [(.decl [404] (.var 400)), (.decl [405] (.var 401)), (.decl [406] (.var 402)), (.forN 407 (.var 405) sp6_b0)] (.eff (.spawn 7) [(.var 404), (.var 405), (.lit (.bool true)), (.var 406)]))))
+
+/-- A loop body of specialization 0. -/
+def sp0_b1 : E :=
+  (.blk [(.pushU (.var 412) (.var 415))] (.lit .unit))
+
+/-- A loop body of specialization 0. -/
+def sp0_b0 : E :=
+  (.blk [(.decl [414] (.eff (.qget 1) []))] (.ite (.bin .ne 0 (.fld (.fld (.var 414) 0) 0) (.lit (.int (7 : Int)))) (.blk [(.ite (.bin .ne 0 (.fld (.fld (.var 414) 0) 0) (.lit (.int (-1 : Int)))) (.blk [(.pushU (.var 411) (.mk 0 [(.fld (.fld (.var 414) 0) 0), (.fld (.fld (.var 414) 0) 1), (.fld (.fld (.var 414) 0) 2), (.ite (.fld (.var 414) 1) (.blk [] (.lit (.int (1 : Int)))) (.lit (.int (0 : Int))))]))] (.ite (.and (.not (.fld (.var 414) 1)) (.bin .lt 0 (.fld (.fld (.var 414) 0) 0) (.lit (.int (8 : Int))))) (.blk [(.inc 64 (1 : Int) (.var 413))] (.lit .unit)) (.lit .unit))) (.lit .unit))] (.forA 415 (.fld (.var 414) 2) sp0_b1)) (.blk [(.ret 35 [(.var 413)])] (.lit .unit))))
+
+/-- `main, from start through collect`, specialization 0. -/
+def sp0 : List Nat × E :=
+  ([400, 401, 402], (.blk [(.decl [403] sp6.2), (.decl [408] (.arrLit [])), (.decl [409] (.arrLit [])), (.decl [410] (.inl 35 (.blk [(.decl [411] (.addr (.var 408))), (.decl [412] (.addr (.var 409))), (.decl [413] (.lit (.int (0 : Int))))] (.loopE sp0_b0))))] (.lit .unit)))
 
 /-- The program: every specialization above, by id. -/
 def prog : Prog
@@ -175,6 +187,7 @@ def prog : Prog
   | 32 => some sp32
   | 33 => some sp33
   | 6 => some sp6
+  | 0 => some sp0
   | _ => none
 
 end CoreOpt
