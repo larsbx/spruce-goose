@@ -196,7 +196,7 @@ include hφ h0 hpm
 
 /-- Every message in it is an accepted `Logged`. -/
 theorem logged {q : OSys} (hq : OReach d φ nw nj pm q) : ∀ m ∈ q.queues 1, ∃ l : Logged, m = .Logged l ∧ l.ok = true := by
-  rcases opt_refines hφ h0 hpm hq with h | ⟨log, t, evs, -, ⟨L, h, -, hL⟩, -⟩
+  rcases opt_refines hφ h0 hpm hq with h | ⟨log, t, evs, -, ⟨L, h, -, hL, -⟩, -⟩
   · simp [h]
   · intro m hm; rw [h] at hm
     obtain ⟨l, hl, rfl⟩ := List.mem_map.mp hm
@@ -436,18 +436,20 @@ theorem w_reach {p : WSys} (h : WReach d φ nw J pm p) : ∃ q, OReach d φ nw J
 /-- When `main` has END, its messages are the whole output of a finished run, and no more come. -/
 theorem ended {q : OSys} (hq : OReach d φ nw J pm q) {O' : List Logged} {e : Logged} {rest : List Msg}
     (he : e.ev.kind = END) (h : q.queues 1 = (O' ++ [e]).map .Logged ++ rest) :
-    rest = [] ∧ ∃ c, Live.Reach nw J c ∧ O'.map (·.ev) = INITr :: c.log ∧ allDone (abs c.sh.s) ∧
+    rest = [] ∧ ∃ c, Live.Reach nw J c ∧ O'.map (·.ev) = INITr :: c.log ∧
+      O'.map (·.v) = snaps (init nw.toNat J) (INITr :: c.log) ∧ allDone (abs c.sh.s) ∧
       ∀ w, w < c.sh.s.slot.length → (abs c.sh.s).slot w = .idle := by
   have h' : q.queues 1 = O'.map .Logged ++ .Logged e :: rest := by simpa using h
   refine ⟨end_last hφ h0 hpm hq h' he, ?_⟩
   obtain ⟨q', hq', hn, l, hl⟩ := settles hφ h0 hpm hq
-  obtain ⟨c, hc, ⟨L, h1, h2, -⟩, -, h3, h4⟩ := opt_settled hφ h0 hpm hq' hn
+  obtain ⟨c, hc, ⟨L, h1, h2, -, h5⟩, -, h3, h4⟩ := opt_settled hφ h0 hpm hq' hn
   have hr : rest ++ l = [] := end_last hφ h0 hpm hq' (A := O') (by rw [hl, h']; simp) he
   have hL : L = O' ++ [e] := by
     apply logged_inj
     rw [← h1, hl, h, List.append_assoc, hr, List.append_nil]
-  rw [hL, List.map_append] at h2
-  exact ⟨c, hc, (List.append_inj' h2 rfl).1, h3, h4⟩
+  rw [hL, List.map_append] at h2 h5
+  rw [snaps_snoc] at h5
+  exact ⟨c, hc, (List.append_inj' h2 rfl).1, (List.append_inj' h5 rfl).1, h3, h4⟩
 
 end
 
@@ -468,7 +470,8 @@ theorem main_safe (hφ : ∀ k, k < φ k) (h0 : ∃ sh, Core.shell_new nw nj = s
 
 /-- **The trace.** Where `main` leaves `collect`, all jobs are done and all workers idle in a
 state `c` the live shell reaches, and what `main` goes on to write is `c`'s run: `steps` is its
-log, each event accepted; `states` the snapshots, in order; `refused` is 0. -/
+log, each event accepted; `states` is α of the model's state at the start and after each event of
+that log, in order; `refused` is 0. -/
 theorem main_trace (hφ : ∀ k, k < φ k) (h0 : ∃ sh, Core.shell_new nw nj = some sh)
     (hpm : pm ≤ 9223372036854775807) {p : WSys} (h : WReach d φ nw nj pm p) {args : List V} {O : List Logged} {k : Nat}
     (hm : .main args O k ∈ p.threads) (hx : wprog d φ (.main args O k) = some .exit) :
@@ -478,7 +481,8 @@ theorem main_trace (hφ : ∀ k, k < φ k) (h0 : ∃ sh, Core.shell_new nw nj = 
       O = O' ++ [e] ∧ O'.map (·.ev) = INITr :: c.log ∧ e.ev.kind = END ∧
       mainRun (d + 2) args O k (φ k) = some (.ok (.v .unit, σ)) ∧
       σ 408 = .arr (c.log.map fun r => .tag 0 [.int r.kind, .int r.w, .int r.job, .int 1]) ∧
-      σ 409 = .arr (O'.flatMap fun m => m.v.map .int) ∧ σ 410 = .int 0 := by
+      σ 409 = .arr ((Wire.alpha (init nw.toNat nj.toNat) :: snaps (init nw.toNat nj.toNat) c.log).flatten.map .int) ∧
+      σ 410 = .int 0 := by
   obtain ⟨J, rfl⟩ := nat_jobs h0
   have hJ : J ≤ 2147483648 := by have := (accepts_iff.mp h0).2; omega
   obtain ⟨q, hq, hW⟩ := w_reach hφ h0 hpm h
@@ -497,12 +501,15 @@ theorem main_trace (hφ : ∀ k, k < φ k) (h0 : ∃ sh, Core.shell_new nw nj = 
     | full hO =>
       cases hmem hm
       obtain ⟨O', e, rfl, hO', he⟩ := hO
-      obtain ⟨-, c, hc, h3, h4, h5⟩ := ended hφ h0 hpm hq he h1
+      obtain ⟨-, c, hc, h3, hv, h4, h5⟩ := ended hφ h0 hpm hq he h1
       have hF := hφ (J + 1 + (O' ++ [e]).length)
       rw [List.length_append, List.length_singleton] at hF ⊢
       obtain ⟨σ, h6, h7, h8, h9, -⟩ := main_done (n := d + 2) (nw := nw) (pm := pm) hJ hO'.1 hO'.2 he
         (show O'.length < φ (J + 1 + (O'.length + 1)) by omega)
-      refine ⟨c, O', e, σ, hc, h4, h5, shell_refines hc, rfl, h3, he, h6, ?_, h8, h9⟩
+      refine ⟨c, O', e, σ, hc, h4, h5, shell_refines hc, rfl, h3, he, h6, ?_, ?_, h9⟩
+      case refine_2 =>
+        rw [snaps, next_init] at hv
+        rw [h8, Int.toNat_natCast, ← hv]; simp [statesV, List.flatMap_def, List.map_flatten, Function.comp_def]
       rw [h7]
       -- the first message is INIT, no other is
       obtain ⟨i, L, rfl, hi, hL⟩ := List.map_eq_cons_iff.mp h3

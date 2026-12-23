@@ -669,6 +669,9 @@ SUBMITS = "(.forN 407 (.var 405) sp6_b0)"
 SPAWN_SUP = "(.eff (.spawn 7) [(.var 404), (.var 405), (.lit (.bool true)), (.var 406)])"
 
 # `collect`'s test of a message's kind, in `main` (specialization 0).
+DISPATCH = "(.decl [262, 263, 264] (.call 30 [(.addr (.var 204))]))"
+TO_TAKE_STATE = ("(.ite (.bin .ge 0 (.var 262) (.lit (.int (0 : Int)))) (.blk [(.inl 10 (.blk [(.decl [265] "
+                 "(.mk 0 [(.lit (.int (1 : Int))), (.var 262), (.var 263)])), (.decl [266] ")
 LOGGED_KIND = "(.bin .ne 0 (.fld (.fld (.var 414) 0) 0)"
 
 
@@ -709,6 +712,8 @@ LEAN_MUTANTS = (
          "(.mk 0 [(.var 265), (.lit (.bool false)),"),
         ("refusal-logged-accepted", "(.decl [252] (.var 249))", "(.decl [252] (.lit (.bool true)))"),
         ("end-logged-as-stop", "(.mk 0 [(.lit (.int (7 : Int)))", "(.mk 0 [(.lit (.int (6 : Int)))"),
+        ("take-snapshot-stale", f"{DISPATCH}, {TO_TAKE_STATE}(.addr (.fld (.var 204) 0)))",
+         f"(.decl [900] (.fld (.var 204) 0)), {DISPATCH}, {TO_TAKE_STATE}(.addr (.var 900)))"),
     )),
     *((f"opt-start-{name}", "Supervisor/CoreOpt.lean", old, new, "differs:OptStart") for name, old, new in (
         ("spawns-before-submitting", f"{SUBMITS}] {SPAWN_SUP}", f"{SPAWN_SUP}] {SUBMITS}"),
@@ -766,6 +771,15 @@ CORE_MUTANTS = (
     # the threads: re-translated from shell.goose, each breaks System.lean
     ("thread-outcome-from-wrong-worker", "src/shell.goose",
      "kind: if ok { COMPLETE } else { CRASH }, w: w,", "kind: if ok { COMPLETE } else { CRASH }, w: 0,"),
+    ("thread-take-snapshot-stale", "src/shell.goose",
+     """            let w, j, a = dispatch(sh);
+            guard w >= 0 else { break; }
+            emit(Rec { kind: TAKE, w: w, job: j }, true, sh.s);
+""", """            var before = sh.s;
+            let w, j, a = dispatch(sh);
+            guard w >= 0 else { break; }
+            emit(Rec { kind: TAKE, w: w, job: j }, true, before);
+"""),
     # the optimized core's printer: each breaks OptRefines.lean
     ("ast2lean-i32-as-i16", "tools/ast2lean.py", '"i32": 32', '"i32": 16'),
     ("ast2lean-lt-as-le", "tools/ast2lean.py", '"<": "lt"', '"<": "le"'),
