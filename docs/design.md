@@ -264,6 +264,7 @@ structured `violation` status and a nonempty trace, rather than accepting any no
 | `core-jobs-past-capacity` (`sup_new` admits `MAXJ + 1` jobs: the last push overflows `job`) | re-translated, `CoreRefines.lean` fails (`sup_new_eq`) |
 | `shell-pending-overflows` (`pending = pending + 2147483647 - 2147483646`: same value, `i32` overflow on the way) | re-translated, `Shell.lean` fails (`receive_spec`) |
 | `thread-outcome-from-wrong-worker` (`shell.goose`: the monitor reports worker 0) | `Threads.lean` re-translated, `System.lean` fails |
+| `thread-take-snapshot-stale` (`shell.goose`: a take is logged with the state from before it) | `Threads.lean` re-translated, `System.lean` fails |
 | `outcome-from-wrong-worker` (shell) | live refusal: `Complete(0, j)` while worker 0 holds another job |
 | trace: state bit flipped, step dropped, probe answer flipped | Quint replay rejects each |
 | partial log: an outcome repeated, a crash after all work is done, an unknown worker | TLC finds no explaining behavior for any |
@@ -272,7 +273,7 @@ structured `violation` status and a nonempty trace, rather than accepting any no
 | partial-log reduction: outcome logs of unconstrained, non-canonical model behaviors | each must be *accepted* |
 | optimized core: printer reads `i32` as 16 bits, or `<` as `≤`; core forgets a crashed job; `sorry` in `receive_ok` | `OptRefines.lean` / `OptCalls.lean` fail to build; the `sorry` is refused by the axiom audit and nanoda |
 | `lean-lift-sorry` (`sorry` in `local_sup`, the lifting's premise) | axiom audit and `nanoda`, each on its own |
-| `opt-*`: eight edits of the optimized supervisor, three of `start` and six of `collect` in `CoreOpt.lean`, source unchanged (listed under "The optimized threads, running together" and "`main` draining the Logged queue") | `OptSup.lean`, `OptStart.lean` or `OptMain.lean` fails to build, *and* `OptDiff.lean` executes a run on which the mutant differs from what is expected |
+| `opt-*`: nine edits of the optimized supervisor, three of `start` and six of `collect` in `CoreOpt.lean`, source unchanged (listed under "The optimized threads, running together" and "`main` draining the Logged queue") | `OptSup.lean`, `OptStart.lean` or `OptMain.lean` fails to build, *and* `OptDiff.lean` executes a run on which the mutant differs from what is expected |
 
 A mutant's anchor text must occur exactly once. Otherwise a refactor could silently turn a mutant
 back into the unmutated program.
@@ -704,7 +705,9 @@ worker ends the program.
 `System.lean` proves that every run of that system is matched, step for step or by a stutter, by a
 run of `Live.Step`: a simulation `Corr` between a system configuration and an abstract one, with
 the supervisor's local variables, the queue's contents, the running monitors and the Logged
-output each related. `Step` is therefore no longer trusted: it is an abstraction of the
+output each related. The output relation (`LogIs`) covers a message's event, its verdict and its
+snapshot: `snaps s₀ evs` lists α of the model's state after each event, INIT and END changing
+nothing, and `alpha_spec` equates that with what the supervisor's code computes. `Step` is therefore no longer trusted: it is an abstraction of the
 translated code, and the shell's theorems carry over.
 
 `Crash.lean` proves the crash bound from the code. A worker aborts only when
@@ -716,8 +719,8 @@ changes `crashes`, and it lowers `Ψ` by one; no other step raises `Ψ`.
 | Theorem | Statement, for every `nw`, `nj` that `shell_new` accepts and `pm` in `i64` |
 |---|---|
 | `sys_safe` | no reachable configuration has aborted: no assert, bounds check, overflow, capacity check or refused event fires, in any interleaving |
-| `sys_refines` | the Logged queue (what `main` writes) is empty, or INIT, then a run the model accepts, then at most one more record |
-| `sys_settled` | once every thread has returned: the output is INIT, a model run, END; every job is done, every worker idle, no message left |
+| `sys_refines` | the Logged queue (what `main` writes) is empty, or INIT, then a run the model accepts, then at most one more record; each comes with α of the model's state after it |
+| `sys_settled` | once every thread has returned: the output is INIT, a model run, END, each with α of the model's state after it; every job is done, every worker idle, no message left |
 | `sys_terminates` | `SStep` is well-founded from `sys0`: every run is finite |
 | `sys_no_infinite_run` | no infinite sequence of steps starts at `sys0` |
 | `sys_progress` | until every thread has returned, some thread can step: no deadlock |
@@ -931,10 +934,11 @@ by `opt_fuel` every other such choice gives the same system. Call depth is `d + 
   from the start on the records received. This is sound for a thread that shares no memory with
   others, which `GooseRt` already assumes (arguments are copied, queues carry values).
 
-**Controls.** Eight mutants edit the optimized supervisor and leave the source alone, as if the
+**Controls.** Nine mutants edit the optimized supervisor and leave the source alone, as if the
 optimizer or the printer had erred: a restart not sent, or sent only after dispatching; the loop
 guard ignoring pending restarts; the spawn's worker and job swapped, or the spawn dropped; a take
-logged as refused; a refusal logged as accepted; END logged as STOP. Three more edit the entry
+logged as refused, or with the snapshot from before it; a refusal logged as accepted; END logged as
+STOP. Three more edit the entry
 thread: the supervisor spawned before the SUBMITs, every SUBMIT naming job 0, and `nw` and `nj`
 swapped in the spawn.
 
@@ -973,14 +977,11 @@ is the same step. The `opt_*` theorems then apply as they stand, under the same 
 | Theorem | Statement |
 |---|---|
 | `main_safe` | nothing aborts, `main` included |
-| `main_trace` | where `main` leaves `collect`, `steps` is exactly the log of a finished run of the live shell, which the model accepts, every entry marked accepted; all jobs are done, all workers idle; `states` is the snapshots in order; `refused` is 0 |
+| `main_trace` | where `main` leaves `collect`, `steps` is exactly the log of a finished run of the live shell, which the model accepts, every entry marked accepted; all jobs are done, all workers idle; `states` is α of the model's initial state, then of its state after each event of that log; `refused` is 0 |
 | `main_terminates`, `main_no_infinite_run`, `main_progress` | every run is finite and none deadlocks: `main` never waits for a message that does not come |
 | `main_settled` | when every thread has returned, both queues are empty |
 
 **Not covered:**
-- *what the snapshots say*. `states` holds each message's `v` in order, but no theorem yet says that
-  `v` is α of the model's state there: `LogIs` speaks of a message's event and verdict only. Trace
-  validation (`make tv`) checks it on real runs;
 - the rest of `main`: argument parsing before the term; `thread_wait(sup)`, the trace file, the
   printed summary and the exit code after it. In the model `main` returns where the term ends.
   That the term is reached once, with no request before it, is read off the tree;
@@ -1040,8 +1041,6 @@ stated semantics for the fragment. What remains is outside the model:
   (above), and the optimized `main` through `collect`, supervisor and monitors are proved running together; code
   generation, gcc and the runtime stay tested (MBT, trace validation, and the Lean–Goose byte
   equality).
-- the snapshots in the trace: strengthening `LogIs` with a message's `v` would make `main_trace` say
-  that `states` is α of the model's states;
 - the rest of the optimized `main`: argument parsing and the trace file need strings, `u8` and file
   I/O in `GooseSem`;
 - the optimized source tree against `Core.lean`: `GooseSem` already covers the subset, and proving

@@ -763,7 +763,7 @@ accepts, and at most one more record. -/
 theorem opt_refines (hφ : ∀ k, k < φ k) (h0 : ∃ sh, Core.shell_new nw nj = some sh)
     (hpm : pm ≤ 9223372036854775807) {p : OSys} (h : OReach d φ nw nj pm p) :
     p.queues 1 = [] ∨ ∃ log t evs, Replays (init nw.toNat nj.toNat) log t ∧
-      LogIs (p.queues 1) (INITr :: log ++ evs) ∧ evs.length ≤ 1 := by
+      LogIs (init nw.toNat nj.toNat) (p.queues 1) (INITr :: log ++ evs) ∧ evs.length ≤ 1 := by
   obtain ⟨q, hq, hP⟩ := opt_sim hφ h0 hpm h
   rw [hP.que]; exact sys_refines h0 hpm hq
 
@@ -771,7 +771,7 @@ theorem opt_refines (hφ : ∀ k, k < φ k) (h0 : ∃ sh, Core.shell_new nw nj =
 run, END; every job is done, every worker idle, no message left. -/
 theorem opt_settled (hφ : ∀ k, k < φ k) (h0 : ∃ sh, Core.shell_new nw nj = some sh)
     (hpm : pm ≤ 9223372036854775807) {p : OSys} (h : OReach d φ nw nj pm p) (hend : p.threads = []) :
-    ∃ c, Live.Reach nw nj c ∧ LogIs (p.queues 1) (INITr :: c.log ++ [ENDr]) ∧ p.queues 0 = [] ∧
+    ∃ c, Live.Reach nw nj c ∧ LogIs (init nw.toNat nj.toNat) (p.queues 1) (INITr :: c.log ++ [ENDr]) ∧ p.queues 0 = [] ∧
       allDone (abs c.sh.s) ∧ ∀ w, w < c.sh.s.slot.length → (abs c.sh.s).slot w = .idle := by
   obtain ⟨q, hq, hP⟩ := opt_sim hφ h0 hpm h
   rw [hP.que]; exact sys_settled h0 hpm hq (hP.nil hend)

@@ -90,7 +90,7 @@ theorem mon_ng (pc : monitorPc) (l : monitorL) (q : Nat) (k : Msg → Option St)
 
 /-- The supervisor, alone, can step: it waits on an empty queue only when nothing is in flight,
 and then `finished` holds. -/
-theorem sup_step {nw nj pm : Int} {p : Sys} {c : Cfg} (hR : Live.Reach nw nj c) (hC : Corr pm p c)
+theorem sup_step {nw nj pm : Int} {p : Sys} {c : Cfg} (hR : Live.Reach nw nj c) (hC : Corr (init nw.toNat nj.toNat) pm p c)
     {l₁ l₂ : List St} {pc : supervisorPc} {l : supervisorL} (hs : p.threads = l₁ ++ .supervisor pc l :: l₂)
     (hmo : monsOf p.threads = []) : ∃ p', SStep p p' := by
   have hok := hC.ok
