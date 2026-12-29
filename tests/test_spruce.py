@@ -155,6 +155,22 @@ class Tlc(unittest.TestCase):
         self.assertIsNone(self.verdict(0, "[violation] Found an issue"))       # inconsistent exit code
 
 
+class Controls(unittest.TestCase):
+    ROWS = ([(n, f"src/{f}", o, r) for n, f, o, r, _ in spruce.MUTANTS]
+            + [(n, f"proof/{f}", o, r) for n, f, o, r, _ in spruce.LEAN_MUTANTS]
+            + [*spruce.REFINEMENT_MUTANTS, *spruce.CORE_MUTANTS])
+
+    def test_every_anchor_occurs_once_and_changes(self):
+        for name, file, old, new in self.ROWS:
+            with self.subTest(name):
+                self.assertEqual((spruce.ROOT / file).read_text().count(old), 1)
+                self.assertNotEqual(old, new)
+
+    def test_names_are_distinct(self):          # each names its own work directory
+        names = [r[0] for r in self.ROWS]
+        self.assertEqual(len(names), len(set(names)))
+
+
 class Witnesses(unittest.TestCase):
     def test_requires_structured_violation_and_trace(self):
         result = {"stage": "running", "errors": [], "status": "violation", "trace": [{}]}

@@ -40,6 +40,13 @@ class Print(unittest.TestCase):
                 "args": [var(1, "S&"), var(1, "S&")], "t": "bool"}
         self.assertEqual(pr().e(call), "(.call 7 [(.var 1), (.val (.var 1))])")
 
+    def test_push_has_a_capacity_or_grows(self):
+        push = lambda cap, t: pr().e({"k": "Call", "builtin": "push", "cap": cap, "args": [var(1, t), lit(4)], "t": "void"})
+        self.assertEqual(push(-1, "i32[>..]&"), "(.pushU (.var 1) (.lit (.int (4 : Int))))")
+        self.assertIn("(.push 8 ", push(8, "i32[>..8]&"))
+        with self.assertRaises(A.Refused):
+            push(-1, "i32[>..8]&")       # a capacity the tree does not give
+
     def test_loop_body_is_named(self):
         p = pr()
         p.prefix = "sp7"
@@ -56,6 +63,55 @@ class Print(unittest.TestCase):
                   {"k": "Block", "unsupported": True}):
             with self.assertRaises(A.Refused):
                 pr().e(n)
+
+
+class Inlined(unittest.TestCase):
+    """`--inline`: a block the optimizer left inside another function, printed on its own."""
+
+    def doc(self, *stmts, spec=6, host=1):
+        block = {"k": "InlineBlock", "spec": spec, "fn": "g", "t": "i32",
+                 "body": {"k": "Block", "stmts": [{"k": "VarDecl", "defs": [3], "inits": [var(2, "i32")]}, *stmts],
+                          "tail": var(3, "i32")}}
+        return {"vars": [*VARS, {"id": 3, "type": "i32"}],
+                "specs": [{"id": 0, "name": "main", "file": "m.goose", "params": [],
+                           "body": {"k": "Block", "stmts": [block] * host, "tail": None}}, *SPECS]}
+
+    def test_parameters_are_the_variables_read_from_the_host(self):
+        s = A.inlined(self.doc(), "main", "g")
+        self.assertEqual((s["id"], s["params"], s["file"], s["body"]["k"]), (6, [2], "m.goose", "InlineBlock"))
+
+    def test_refusals(self):
+        write = {"k": "Assign", "op": "=", "lval": var(2, "i32"), "rhs": lit(1)}
+        borrow = {"k": "Unary", "op": "&", "a": var(2, "i32"), "t": "i32&"}
+        for doc in (self.doc(host=0), self.doc(host=2),          # not exactly one copy
+                    self.doc(spec=7),                            # also emitted on its own
+                    self.doc(var(1, "S&")),                      # reads a reference
+                    self.doc(write), self.doc(borrow)):          # could change the host
+            with self.assertRaises(A.Refused):
+                A.inlined(doc, "main", "g")
+
+
+class Segment(unittest.TestCase):
+    """`--segment`: the host's own statements, from one inlined block's declaration through another's."""
+
+    def doc(self, *between, order=("g", "h"), copies=1):
+        block = lambda fn: {"k": "InlineBlock", "spec": 6, "fn": fn, "t": "i32", "body": {
+            "k": "Block", "stmts": [], "tail": var(2, "i32")}}
+        decl = lambda i, init: {"k": "VarDecl", "defs": [i], "inits": [init]}
+        part = [decl(3, block(order[0])), *between, decl(4, block(order[1]))]
+        return {"vars": [*VARS, *({"id": i, "type": "i32"} for i in (3, 4, 5))],
+                "specs": [{"id": 0, "name": "main", "file": "m.goose", "params": [], "body": {
+                    "k": "Block", "stmts": [decl(5, lit(1)), *part * copies, decl(5, lit(2))], "tail": None}}, *SPECS]}
+
+    def test_the_statements_between_and_what_they_read(self):
+        s = A.segment(self.doc({"k": "VarDecl", "defs": [5], "inits": [lit(3)]}), "main", "g", "h")
+        self.assertEqual((s["id"], s["params"], [d["defs"] for d in s["body"]["stmts"]]), (0, [2], [[3], [5], [4]]))
+
+    def test_refusals(self):
+        write = {"k": "Assign", "op": "=", "lval": var(2, "i32"), "rhs": lit(1)}
+        for doc in (self.doc(order=("h", "g")), self.doc(copies=2), self.doc(write), self.doc(var(1, "S&"))):
+            with self.assertRaises(A.Refused):
+                A.segment(doc, "main", "g", "h")
 
 
 if __name__ == "__main__":
