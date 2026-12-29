@@ -519,10 +519,12 @@ OPT_SPECS = ("decode", "apply", "check", "receive", "dispatch", "next_take")
 # densely per file: the core's keep the ids its proofs name (from 56), the threads' sit
 # above them (from 200), so one store keeps them apart.
 # `start` survives only as the block inlined into `main`, whose variables start at 400. It is
-# printed on its own, and within `main`'s statements from `start` through `collect`.
-OPT_CORE = ("CoreOpt", "src/core.goose,src/shell.goose,src/system.goose", *OPT_SPECS, "worker", "monitor", "emit",
-            "supervisor", "--inline=main:start", "--segment=main:start:collect", "--queues=Rec,Logged",
-            "--varbase=src/core.goose:56,src/shell.goose:200,src/system.goose:400")
+# printed on its own, and within `main`'s statements from `start` through `collect`; `main`
+# entire contains those terms, its other variables from 600, and calls `parse_int` (from 700).
+OPT_CORE = ("CoreOpt", "src/core.goose,src/shell.goose,src/system.goose,stdlib/std.goose", *OPT_SPECS, "worker",
+            "monitor", "emit", "supervisor", "parse_int", "--inline=main:start", "--segment=main:start:collect",
+            "--whole=main:600", "--queues=Rec,Logged",
+            "--varbase=src/core.goose:56,src/shell.goose:200,src/system.goose:400,stdlib/std.goose:700")
 
 
 def opt_translate(root: Path = ROOT, printer: Path = AST2LEAN, what: tuple = OPT_CORE) -> tuple[str | None, str]:
