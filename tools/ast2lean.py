@@ -55,7 +55,7 @@ class Printer:
         self.vars = {v["id"]: v for v in doc["vars"]}
         self.specs = {s["id"]: s for s in doc["specs"]}
         self.externs = {s["id"]: s["name"] for s in doc["specs"]
-                        if s["body"] is None and fkey(s["file"]) == "stdlib/os.goose"}
+                        if s.get("body", 0) is None and fkey(s["file"]) == "stdlib/os.goose"}
         self.bodies = []      # (name, term): loop bodies, each its own definition
         self.nbodies = 0
         self.prefix = ""

@@ -474,7 +474,9 @@ OPT_THEOREMS = ("OptRefines.next_take_ok", "OptRefines.check_ok'", "OptRefines.d
                 # the same, with the optimized `main` draining the Logged queue
                 "OptMain.main_start", "OptMain.main_gets", "OptMain.main_done",
                 "OptWhole.main_safe", "OptWhole.main_trace", "OptWhole.main_terminates",
-                "OptWhole.main_no_infinite_run", "OptWhole.main_progress", "OptWhole.main_settled")
+                "OptWhole.main_no_infinite_run", "OptWhole.main_progress", "OptWhole.main_settled",
+                # `main`'s argument parsing
+                "OptArgs.parse_ev")
 # Every audited theorem by its full name.
 AUDITED = tuple(f"Supervisor.{t}" for t in THEOREMS) + OPT_THEOREMS
 STANDARD_AXIOMS = {"propext", "Classical.choice", "Quot.sound"}
@@ -674,6 +676,9 @@ SPAWN_SUP = "(.eff (.spawn 7) [(.var 404), (.var 405), (.lit (.bool true)), (.va
 DISPATCH = "(.decl [262, 263, 264] (.call 30 [(.addr (.var 204))]))"
 TO_TAKE_STATE = ("(.ite (.bin .ge 0 (.var 262) (.lit (.int (0 : Int)))) (.blk [(.inl 10 (.blk [(.decl [265] "
                  "(.mk 0 [(.lit (.int (1 : Int))), (.var 262), (.var 263)])), (.decl [266] ")
+# The head of the `collect` segment's own definition (`main_whole` repeats its statements).
+SEGMENT = "([400, 401, 402], (.blk [(.decl [403] sp6.2), (.decl [408] (.arrLit [])), (.decl [409] (.arrLit [])), " \
+          "(.decl [410] (.inl 35 (.blk "
 LOGGED_KIND = "(.bin .ne 0 (.fld (.fld (.var 414) 0) 0)"
 
 
@@ -692,6 +697,11 @@ LEAN_MUTANTS = (
     ("lean-restart-unfair", "Supervisor/Liveness.lean",
      "  | .take .. | .complete .. | .restart _ => true\n  | .submit _ | .crash _ => false",
      "  | .take .. | .complete .. => true\n  | .submit _ | .crash _ | .restart _ => false", "proof:Liveness"),
+    ("lean-parse-digit-bound", "Supervisor/CoreOpt.lean", "(.lit (.int (57 : Int)))", "(.lit (.int (56 : Int)))",
+     "proof:OptArgs"),
+    ("lean-parse-sign-unchecked", "Supervisor/CoreOpt.lean",
+     "(.ite (.bin .eq 0 (.var 704) (.lit (.int (-9223372036854775808 : Int))))",
+     "(.ite (.lit (.bool false))", "proof:OptArgs"),
     ("lean-sorry", "Supervisor/Invariant.lean",
      "  | step e _ hs ih => exact apply_Inv ih hs", "  | step e _ hs ih => sorry", "audit"),
     ("lean-opt-sorry", "Supervisor/OptCalls.lean",
@@ -728,8 +738,8 @@ LEAN_MUTANTS = (
         ("records-init", f"{LOGGED_KIND} (.lit (.int (-1 : Int))))", "(.lit (.bool true))"),
         ("step-fields-swapped", "(.fld (.fld (.var 414) 0) 1), (.fld (.fld (.var 414) 0) 2)",
          "(.fld (.fld (.var 414) 0) 2), (.fld (.fld (.var 414) 0) 1)"),
-        ("arrays-swapped", "[(.decl [411] (.addr (.var 408))), (.decl [412] (.addr (.var 409)))",
-         "[(.decl [411] (.addr (.var 409))), (.decl [412] (.addr (.var 408)))"),
+        ("arrays-swapped", f"{SEGMENT}[(.decl [411] (.addr (.var 408))), (.decl [412] (.addr (.var 409)))",
+         f"{SEGMENT}[(.decl [411] (.addr (.var 409))), (.decl [412] (.addr (.var 408)))"),
         ("counts-accepted", "(.and (.not (.fld (.var 414) 1))", "(.and (.fld (.var 414) 1)"),
     )),
 )
@@ -788,7 +798,8 @@ CORE_MUTANTS = (
 )
 
 PROOF_FILES = ("CoreRefines", "CoreDriver", "Shell", "Crash", "System", "Terminate", "OptRefines", "OptCalls",
-               "OptThreads", "OptSup", "OptStart", "GooseLift", "OptSystem", "OptMain", "OptWhole")
+               "OptThreads", "OptSup", "OptStart", "GooseLift", "OptSystem", "OptMain", "OptWhole",
+               "OptArgs")
 
 
 def core_caught(name: str, file: str, old: str, new: str, work: Path) -> bool:
