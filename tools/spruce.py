@@ -475,8 +475,9 @@ OPT_THEOREMS = ("OptRefines.next_take_ok", "OptRefines.check_ok'", "OptRefines.d
                 "OptMain.main_start", "OptMain.main_gets", "OptMain.main_done",
                 "OptWhole.main_safe", "OptWhole.main_trace", "OptWhole.main_terminates",
                 "OptWhole.main_no_infinite_run", "OptWhole.main_progress", "OptWhole.main_settled",
-                # `main`'s argument parsing
-                "OptArgs.parse_ev")
+                # `main` entire: its arguments, and the trace file
+                "OptMain.seg_done", "OptArgs.parse_ev", "OptArgs.arg_ev", "OptArgs.save_ev", "OptArgs.trace_some",
+                "OptArgs.main_usage", "OptArgs.main_badarg", "OptArgs.main_runs")
 # Every audited theorem by its full name.
 AUDITED = tuple(f"Supervisor.{t}" for t in THEOREMS) + OPT_THEOREMS
 STANDARD_AXIOMS = {"propext", "Classical.choice", "Quot.sound"}
@@ -702,6 +703,13 @@ LEAN_MUTANTS = (
     ("lean-parse-sign-unchecked", "Supervisor/CoreOpt.lean",
      "(.ite (.bin .eq 0 (.var 704) (.lit (.int (-9223372036854775808 : Int))))",
      "(.ite (.lit (.bool false))", "proof:OptArgs"),
+    ("lean-save-sizes-swapped", "Supervisor/CoreOpt.lean",
+     "(.pushU (.var 615) (.cast 32 true (.var 611))), (.pushU (.var 615) (.cast 32 true (.var 612)))",
+     "(.pushU (.var 615) (.cast 32 true (.var 612))), (.pushU (.var 615) (.cast 32 true (.var 611)))", "proof:OptArgs"),
+    ("lean-save-drops-states", "Supervisor/CoreOpt.lean",
+     ", (.eff (.toBytes [4]) [(.val (.var 614)), (.addr (.var 616))])", "", "proof:OptArgs"),
+    ("lean-usage-exits-zero", "Supervisor/CoreOpt.lean",
+     "(.eff .exit [(.lit (.int (2 : Int)))])", "(.eff .exit [(.lit (.int (0 : Int)))])", "proof:OptArgs"),
     ("lean-sorry", "Supervisor/Invariant.lean",
      "  | step e _ hs ih => exact apply_Inv ih hs", "  | step e _ hs ih => sorry", "audit"),
     ("lean-opt-sorry", "Supervisor/OptCalls.lean",

@@ -857,7 +857,8 @@ SUBMIT per job, then the supervisor's spawn. It has no hypotheses: where `j as i
 sides abort.
 
 **Not covered here:** what `main` does before and after the block. `OptMain.lean` continues through
-`collect` (see "`main` draining the Logged queue"). And the source tree (`src.json`) is
+`collect` (see "`main` draining the Logged queue"), and `OptArgs.lean` covers `main` entire (see
+"`main` entire"). And the source tree (`src.json`) is
 not yet related to `Core.lean` directly: source ≡ `Core` still rests on `goose2lean.py`.
 
 **Controls:** each breaks `OptRefines.lean` or `OptCalls.lean`:
@@ -995,6 +996,52 @@ which runs the term against `mainRef`, the same result written as list operation
 on three message lists (28 observations). One list has a refused event and a refused probe. The
 proof shows the system never sends either, so only this test covers the count of refusals.
 
+## `main` entire (`OptArgs.lean`)
+
+The translator now prints `main` whole (`main_whole`, `--whole=main:600`), `parse_int` (`sp4`), and
+the operating-system effects `main` uses. `GooseSem` gains them:
+
+| effect | meaning |
+|---|---|
+| `arg_count()`, `arg(i, out)` | read `ARGV`, an array of byte arrays; nothing is logged |
+| `thread_wait(t)` | the request `rqJoin t`, answered by the next of `ANS` |
+| `write_file(p, b)` | the request `rqWrite p b`, answered by the next of `ANS` |
+| `print(…)` | the request `rqPrint` of its argument values (text is not modelled) |
+| `exit(c)` | logs `rqExit c` and halts |
+| `abort(…)` | the fault `abort` |
+| `to_bytes(a, out)` | appends `image lay a`: a ULEB128 byte count, then each element's fields little-endian |
+| `/` | truncating; division by zero, and `MIN / -1` at the width, abort |
+
+Each step from `σw args ans O b F` (arguments, the system's answers, the Logged messages,
+budget and loop bound) is a theorem:
+
+| theorem | statement |
+|---|---|
+| `parse_ev` | `parse_int(s, 10)` returns `(v, true)` iff `s` is an optional `+`/`-` then one or more decimal digits whose value `v` fits `i64`, else `(0, false)`; it writes only its own variables |
+| `arg_ev` | `let x = arg_int(k)` binds `x` to that value, or aborts |
+| `main_usage` | not four arguments: it logs `print(usage)` and `exit(2)` |
+| `main_badarg` | an argument that is not an integer: it aborts, having logged nothing |
+| `seg_done` (`OptMain`) | from any such store, `start` through `collect` logs `start`'s requests and one `get` per message, and changes nothing outside its own variables |
+| `save_ev` | `save_trace` makes one request: to write `traceBytes` to the path; its answer is the result |
+| `trace_some` | `traceBytes` exists for every run: the header `[MAGIC, 1, nw, nj]`, then the steps, then the states, each as `to_bytes` writes it |
+| `main_runs` | on integer arguments, once END has come: `start`'s requests, the `get`s, the join, the write of exactly those bytes, then `print`; it ends normally if the write succeeded, and exits with 1 if not |
+
+`main_runs` takes `nj < 2^31` (so `nj as i32` holds) and `fits 32 nw`. Both follow from `shell_new`
+accepting them, as `OptWhole` assumes. `main_done` is now `seg_done` at `mainRun`'s store, and
+`OptWhole` is unchanged.
+
+**Not covered.** The join and the write are proved sequentially, as requests the operating system
+answers: the thread runtime (`GooseLift`) has no join or file. And `traceBytes` is not yet proved
+equal to the bytes of `Wire.frame`/`Wire.ints`, the encoder the trace checker reads. That link is
+still the Lean–Goose byte comparison.
+
+**Controls**, each of which must break `OptArgs.lean`:
+- `parse_int` accepts no `9`;
+- it skips the check for `i64::MIN`;
+- `save_trace` writes `nj` before `nw`;
+- it drops the states;
+- `main` exits 0 on bad usage.
+
 ### Reuse of Lean-Goose
 
 `larsbx/lean-goose` (read at `0a9d412`) was examined as a source of Goose semantics. It has none
@@ -1041,7 +1088,9 @@ stated semantics for the fragment. What remains is outside the model:
   (above), and the optimized `main` through `collect`, supervisor and monitors are proved running together; code
   generation, gcc and the runtime stay tested (MBT, trace validation, and the Lean–Goose byte
   equality).
-- the rest of the optimized `main`: argument parsing and the trace file need strings, `u8` and file
-  I/O in `GooseSem`;
+- `main`'s bytes against `Wire.lean`: `traceBytes` (lists of byte values, `le`, `uleb`) equal to
+  `Wire.frame`/`Wire.ints` (`ByteArray`, `putI32`). This would make the trace file a proved input to
+  the trace checker;
+- `main`'s join and write in the thread runtime, rather than as answered requests;
 - the optimized source tree against `Core.lean`: `GooseSem` already covers the subset, and proving
   `src.json ≡ Core` would retire `goose2lean.py` from the trusted base.
