@@ -921,8 +921,8 @@ by `opt_fuel` every other such choice gives the same system. Call depth is `d + 
 
 **Trust.** The lifting adds no axiom. It rests on:
 - the entry: the process starts as `main`'s inlined `start` block, on `nw`, `nj` and `pm`. That
-  `main` reaches the block once, on the arguments it parsed and with no request before it, is read
-  off the tree, not proved. These theorems describe the Logged queue as the sequence of messages
+  `main` reaches the block once, on the arguments it parsed and with no request before it, is
+  `OptArgs.main_runs` (see "`main` entire"). These theorems describe the Logged queue as the sequence of messages
   put on it, as `sys_*` do; the next section adds `main` taking them off;
 - `ast2lean.py` (with `--inline`), the patch's dump, `GooseSem` and `GooseRt`; code generation,
   gcc and the runtime;
@@ -1030,10 +1030,18 @@ budget and loop bound) is a theorem:
 accepting them, as `OptWhole` assumes. `main_done` is now `seg_done` at `mainRun`'s store, and
 `OptWhole` is unchanged.
 
+**The file is the checker's** (`OptWire.lean`). `trace_wire` proves `traceBytes` equal, byte for
+byte, to `traceFile`: `Wire.frame (Wire.ints [MAGIC, VERSION, nw, nj]) ++ Wire.frame (Wire.ints
+steps) ++ Wire.frame (Wire.ints states)`. That is the format the Lean model's `Wire.replay` writes
+and the trace checker reads, built with `ByteArray`, `putI32` and `Wire.uleb`. The lemmas behind it
+are `uleb_eq` (the two ULEB128 encoders), `putI32_eq` (`le 4` is two's-complement little-endian),
+`ints_eq` and `frame_eq`. `main_file` restates `main_runs` with `traceFile` in place of
+`traceBytes`. A sixth control, `GooseSem`'s `uleb` breaking one byte early, must break `OptWire`.
+Equality with `Wire.replay`'s *output* on the same steps is not stated: `replay` decodes with
+`unframe`, a `partial def`, which Lean cannot unfold.
+
 **Not covered.** The join and the write are proved sequentially, as requests the operating system
-answers: the thread runtime (`GooseLift`) has no join or file. And `traceBytes` is not yet proved
-equal to the bytes of `Wire.frame`/`Wire.ints`, the encoder the trace checker reads. That link is
-still the Lean–Goose byte comparison.
+answers: the thread runtime (`GooseLift`) has no join or file.
 
 **Controls**, each of which must break `OptArgs.lean`:
 - `parse_int` accepts no `9`;
@@ -1088,9 +1096,6 @@ stated semantics for the fragment. What remains is outside the model:
   (above), and the optimized `main` through `collect`, supervisor and monitors are proved running together; code
   generation, gcc and the runtime stay tested (MBT, trace validation, and the Lean–Goose byte
   equality).
-- `main`'s bytes against `Wire.lean`: `traceBytes` (lists of byte values, `le`, `uleb`) equal to
-  `Wire.frame`/`Wire.ints` (`ByteArray`, `putI32`). This would make the trace file a proved input to
-  the trace checker;
 - `main`'s join and write in the thread runtime, rather than as answered requests;
 - the optimized source tree against `Core.lean`: `GooseSem` already covers the subset, and proving
   `src.json ≡ Core` would retire `goose2lean.py` from the trusted base.
