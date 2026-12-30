@@ -482,7 +482,10 @@ OPT_THEOREMS = ("OptRefines.next_take_ok", "OptRefines.check_ok'", "OptRefines.d
                 "OptWire.trace_wire", "OptWire.main_file",
                 # and the join and the write, in the running system
                 "OptFinal.final_safe", "OptFinal.final_terminates", "OptFinal.final_progress",
-                "OptFinal.final_ends", "OptFinal.final_file")
+                "OptFinal.final_ends", "OptFinal.final_file",
+                # the same, with no translated code in the statements
+                "OptFinal.safe", "OptFinal.terminates", "OptFinal.no_deadlock", "OptFinal.ends",
+                "OptFinal.writes")
 # Every audited theorem by its full name.
 AUDITED = tuple(f"Supervisor.{t}" for t in THEOREMS) + OPT_THEOREMS
 STANDARD_AXIOMS = {"propext", "Classical.choice", "Quot.sound"}

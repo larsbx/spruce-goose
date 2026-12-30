@@ -66,7 +66,7 @@ architecture, the α mapping, the assumptions, and what has been found so far.
 | `proof/Supervisor/OptMain.lean`, `OptWhole.lean` | The optimized `main` from `start` through `collect`, alone (`main_done`) and in the running system (`main_safe`, `main_trace`, `main_progress`, …) |
 | `proof/Supervisor/OptArgs.lean` | The optimized `main` entire: `parse_int` (`parse_ev`), bad usage (`main_usage`), a bad argument (`main_badarg`), and a run's requests through the trace file's exact bytes (`main_runs`) |
 | `proof/Supervisor/OptWire.lean` | The bytes `main` writes are the checker's trace file: header, steps and states framed as `Wire.lean` frames them (`trace_wire`, `main_file`) |
-| `proof/Supervisor/OptFinal.lean` | `main`'s join and write as steps of the running system: no abort, no infinite run, no deadlock, every run ends, and the file written is the checker's file of a finished model run (`final_safe`, `final_terminates`, `final_progress`, `final_ends`, `final_file`) |
+| `proof/Supervisor/OptFinal.lean` | `main`'s join and write as steps of the running system: no abort, no infinite run, no deadlock, every run ends, and the file written is the checker's file of a finished model run (`final_*`); restated with no translated code (`safe`, `terminates`, `no_deadlock`, `ends`, `writes`), so `goose2lean.py` is not trusted for them |
 | `proof/OptDiff.lean` | Executes the optimized supervisor, `start` and `main` against what is expected of them on scripted messages (a test, not a proof) |
 | `proof/Supervisor/Wire.lean`, `proof/Main.lean` | `lean_model`: the Lean model as an MBT target over `spruce-trace-v1` |
 | `tools/lean-pin.json`, `tools/fetch_lean.sh` | Pinned Lean toolchain archive and its hash-verified fetch |

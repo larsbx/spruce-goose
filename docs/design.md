@@ -1133,11 +1133,20 @@ stated semantics for the fragment. What remains is outside the model:
   So a disagreement between the translator's reading and the evaluator, on any state or step the
   15 seeds visit, fails `make proof`. Agreement with **Apalache and TLC**, which read the spec
   through its TLA+ translation, is not tested, only argued in the translator's header;
-- refinement from Goose to the model: proved for the whole program's source, the functional
-  core and the threads of `shell.goose`, with overflow and capacity checks, through the stated
-  translator and runtime model. The optimized core is proved against its translated source
-  (above), and the optimized `main` through `collect`, supervisor and monitors are proved running together; code
-  generation, gcc and the runtime stay tested (MBT, trace validation, and the Lean–Goose byte
-  equality).
-- the optimized source tree against `Core.lean`: `GooseSem` already covers the subset, and proving
-  `src.json ≡ Core` would retire `goose2lean.py` from the trusted base.
+- refinement from Goose to the model: proved for the tree code generation reads. That covers all
+  of `main`, its join and write, and the supervisor and monitors running together
+  (`OptFinal.safe`, `terminates`, `no_deadlock`, `ends`, `writes`). It rests on:
+  - the patch's dump and `ast2lean.py`'s printing;
+  - `GooseSem` and `GooseRt` as Goose's meaning.
+
+  Code generation, gcc and the runtime stay tested (MBT, trace validation, and the Lean–Goose byte
+  equality). Outside the formal claim, as stated in their sections: the process ending while
+  monitors are still running, and stack exhaustion.
+- **`goose2lean.py` is out of the trusted base for the compiled program.** The `OptFinal` theorems
+  above state no translated code: sizes are bounds, the end is a state of the model, and the only
+  declaration they use from `Core.lean` is the record `Core.Rec` (three integers). `Core.lean` is
+  still used *in* the proofs, as a lemma the optimized tree is shown equal to, so an error in
+  `goose2lean.py` could make them fail, but could not change what they state. `goose2lean.py` is
+  still trusted only for the earlier source-level layers (`CoreRefines`, `Shell`, `Threads`), which
+  describe the source text, not what is compiled. Proving `src.json ≡ Core` would remove even
+  that; nothing about the compiled program depends on it.

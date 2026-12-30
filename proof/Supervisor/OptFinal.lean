@@ -410,4 +410,78 @@ theorem final_ends {s : FSys} (h : FReach d φ (fsys0 nw nj pm) s) :
       exact ih s' hs' (.step h hs')
 
 end
+/-! ## The statements without `Core`
+
+The theorems above take `Core.shell_new nw nj` accepting as premise and speak of a state of the
+live shell, whose code is `goose2lean.py`'s translation. Below, the same results with the
+premise as bounds (`accepts_iff`) and the end as a state of the model. Only the model, the
+runtime and `GooseSem` occur in them, and `Core.Rec`, a record of three integers. An error in
+`goose2lean.py` could make the proofs fail, but not make these say something else. -/
+
+theorem apply_dims {e : Ev} {s t : State} (h : apply e s = some t) : t.W = s.W ∧ t.J = s.J := by
+  cases e with
+  | crash w =>
+    simp only [apply] at h; split at h
+    · simp only [Option.ite_none_right_eq_some, Option.some.injEq] at h; obtain ⟨-, rfl⟩ := h; exact ⟨rfl, rfl⟩
+    · cases h
+  | _ => simp only [apply, Option.ite_none_right_eq_some, Option.some.injEq] at h; obtain ⟨-, rfl⟩ := h; exact ⟨rfl, rfl⟩
+
+theorem step_dims {s u : State} {k w j : Int} (h : Supervisor.Wire.step s k w j = (u, true)) : u.W = s.W ∧ u.J = s.J := by
+  simp only [Supervisor.Wire.step] at h
+  split at h
+  · simp only [Prod.mk.injEq] at h; obtain ⟨rfl, -⟩ := h; exact ⟨rfl, rfl⟩
+  · split at h
+    · rename_i t ht; simp only [Prod.mk.injEq] at h; obtain ⟨rfl, -⟩ := h
+      cases hx : Supervisor.Wire.toEv k w j with
+      | none => simp [hx] at ht
+      | some e => simp [hx] at ht; exact apply_dims ht
+    · simp at h
+
+theorem replays_dims {s t : State} {l : List Core.Rec} (h : Replays s l t) : t.W = s.W ∧ t.J = s.J := by
+  induction h with
+  | nil => exact ⟨rfl, rfl⟩
+  | snoc _ hs ih => obtain ⟨a, b⟩ := step_dims hs; exact ⟨a.trans ih.1, b.trans ih.2⟩
+
+/-- The sizes `main` accepts. -/
+def Sizes (nw nj : Int) : Prop := (1 ≤ nw ∧ nw ≤ 16) ∧ 1 ≤ nj ∧ nj ≤ 64
+
+section
+variable {d : Nat} {φ : Nat → Nat} {nw nj pm : Int}
+variable (hφ : ∀ k, k < φ k) (hb : Sizes nw nj) (hpm : pm ≤ 9223372036854775807)
+include hφ hb hpm
+
+theorem safe {s : FSys} (h : FReach d φ (fsys0 nw nj pm) s) : s.p.aborted = false :=
+  final_safe hφ (accepts_iff.mpr hb) hpm h
+
+theorem terminates : Acc (fun s' s => FStep d φ s s') (fsys0 nw nj pm) :=
+  final_terminates hφ (accepts_iff.mpr hb) hpm
+
+theorem no_deadlock {s : FSys} (h : FReach d φ (fsys0 nw nj pm) s)
+    (hne : ¬(s.p.threads = [] ∧ ∃ a O w, s.post = .done a O w)) : ∃ s', FStep d φ s s' :=
+  final_progress hφ (accepts_iff.mpr hb) hpm h hne
+
+theorem ends {s : FSys} (h : FReach d φ (fsys0 nw nj pm) s) :
+    ∃ s', FReach d φ (fsys0 nw nj pm) s' ∧ s'.p.threads = [] ∧ ∃ a O w, s'.post = .done a O w :=
+  final_ends hφ (accepts_iff.mpr hb) hpm h
+
+/-- **The file**, as `final_file`, with the end a state `t` of the model: the log replays from
+`init` to `t`, every job done and every worker idle in `t`. -/
+theorem writes {s : FSys} (h : FReach d φ (fsys0 nw nj pm) s) {a : List V} {O : List Logged}
+    (hO : s.post = .joining a O ∨ s.post = .writing a O ∨ ∃ w, s.post = .done a O w) :
+    ∃ (J : Nat) (log : List Core.Rec) (t : State) (O' : List Logged) (e : Logged), nj = J ∧ a = margs nw J pm ∧
+      O = O' ++ [e] ∧ Replays (init nw.toNat J) log t ∧ allDone t ∧ (∀ w, w < nw.toNat → t.slot w = .idle) ∧
+      ∀ (n y F : Nat) (a0 a1 a2 a3 path : List Int) (aj : V) (w : Bool), Arg F a1 → Arg F a2 → Arg F a3 →
+        pint a1 = some nw → pint a2 = some nj → pint a3 = some pm → O'.length < F →
+        ∃ σ', ev (calls CoreOpt.prog (n + 1)) CoreOpt.main_whole.2
+            (σw [a0, a1, a2, a3, path] [aj, .bool w] O (J + 1 + (O'.length + 1) + (3 + y)) F) =
+            (if w then .ok (.v .unit, σ') else .ok (.halt, σ')) ∧
+          σ' LOG = .arr (reqs nw J pm ++ List.replicate (O'.length + 1) (rqGet 1) ++
+            report path (bytesOf (traceFile nw J (logInts log)
+              ((Supervisor.Wire.alpha (init nw.toNat J) :: snaps (init nw.toNat J) log).flatten))) log.length w) := by
+  obtain ⟨J, c, O', e, hJ, ha, hO', -, h4, h5, hr, hcode⟩ := final_file hφ (accepts_iff.mpr hb) hpm h hO
+  refine ⟨J, c.log, abs c.sh.s, O', e, hJ, ha, hO', hr, h4, fun w hw => h5 w ?_, hcode⟩
+  have := (replays_dims hr).1
+  simp only [abs] at this; simp [init] at this; omega
+
+end
 end OptFinal
