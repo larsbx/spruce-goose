@@ -1040,8 +1040,51 @@ are `uleb_eq` (the two ULEB128 encoders), `putI32_eq` (`le 4` is two's-complemen
 Equality with `Wire.replay`'s *output* on the same steps is not stated: `replay` decodes with
 `unframe`, a `partial def`, which Lean cannot unfold.
 
-**Not covered.** The join and the write are proved sequentially, as requests the operating system
-answers: the thread runtime (`GooseLift`) has no join or file.
+## `main` to the end, in the running system (`OptFinal.lean`)
+
+`OptWhole` ends `main` at END. The rest of `main` makes two requests that touch no queue:
+`thread_wait(sup)` and `write_file`. `FSys` is `OptWhole`'s system with `main`'s remaining
+requests as steps:
+
+| step | when | effect |
+|---|---|---|
+| `sys` | any step of `OptWhole` that leaves `main` in place | as there |
+| `leave` | `main`'s exit at END, holding `args` and messages `O` | `main` leaves; `post := joining args O` |
+| `join` | no thread is the supervisor (specialization 7) | `post := writing args O` |
+| `write w` | | `post := done args O w`, for either answer `w` |
+
+`thread_wait` waits for one thread, the supervisor, so the join's guard reads the whole thread
+list. `GooseRt.Run` has no such action, so `FStep` adds it beside `Run` rather than changing it:
+every `sys` and `leave` step is a `Run` step (`fstep_w`), and `join`/`write` leave the threads and
+queues as they are.
+
+| theorem | statement |
+|---|---|
+| `final_safe` | no thread aborts |
+| `final_terminates` | every run is finite: `(rank post, OptWhole's measure)` decreases lexicographically |
+| `final_progress` | until every thread has returned and `main` is done, some step is enabled; in particular the join is not waited on forever |
+| `final_ends` | from every reachable state, a run reaches the end |
+| `final_file` | once `main` is past END with `O' ++ [e]`, there is a finished state `c` of the live shell (all done, all idle, its log replayed by the model). For any answers to the join and the write, `main`'s code makes `start`'s requests, a `get` per message, the join, then the write of `traceFile nw nj (logInts c.log) (α init :: snaps init c.log).flatten`, then its report |
+
+`final_file` puts the pieces together:
+- `main_trace`'s run, through `ended`;
+- `main_runs`, `main`'s code, given its arguments and the answers;
+- `trace_wire`, the checker's byte format.
+
+So the file a finished process writes is `Wire.replay`'s format for a run the model accepts,
+every event accepted and every state α of the model's.
+
+Supporting lemmas:
+- `one_main`: there is at most one `main`;
+- `no_main`: once `main` has gone, it does not come back;
+- `drop_main`: only `main`'s exit removes it.
+
+**Control:** `main` skipping `thread_wait` (`lean-main-skips-join`) breaks `OptArgs`. Its requests
+no longer begin with the join that `final_file` relates to the `join` step.
+
+**Not covered.** The process ending: when `main` returns, Goose ends the process, and threads
+still running (monitors past their last request) stop. `FSys` lets them finish instead. Neither
+can change the file or the queues.
 
 **Controls**, each of which must break `OptArgs.lean`:
 - `parse_int` accepts no `9`;
@@ -1096,6 +1139,5 @@ stated semantics for the fragment. What remains is outside the model:
   (above), and the optimized `main` through `collect`, supervisor and monitors are proved running together; code
   generation, gcc and the runtime stay tested (MBT, trace validation, and the Lean–Goose byte
   equality).
-- `main`'s join and write in the thread runtime, rather than as answered requests;
 - the optimized source tree against `Core.lean`: `GooseSem` already covers the subset, and proving
   `src.json ≡ Core` would retire `goose2lean.py` from the trusted base.

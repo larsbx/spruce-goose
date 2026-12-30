@@ -479,7 +479,10 @@ OPT_THEOREMS = ("OptRefines.next_take_ok", "OptRefines.check_ok'", "OptRefines.d
                 "OptMain.seg_done", "OptArgs.parse_ev", "OptArgs.arg_ev", "OptArgs.save_ev", "OptArgs.trace_some",
                 "OptArgs.main_usage", "OptArgs.main_badarg", "OptArgs.main_runs",
                 # its file is the checker's format
-                "OptWire.trace_wire", "OptWire.main_file")
+                "OptWire.trace_wire", "OptWire.main_file",
+                # and the join and the write, in the running system
+                "OptFinal.final_safe", "OptFinal.final_terminates", "OptFinal.final_progress",
+                "OptFinal.final_ends", "OptFinal.final_file")
 # Every audited theorem by its full name.
 AUDITED = tuple(f"Supervisor.{t}" for t in THEOREMS) + OPT_THEOREMS
 STANDARD_AXIOMS = {"propext", "Classical.choice", "Quot.sound"}
@@ -712,6 +715,7 @@ LEAN_MUTANTS = (
      ", (.eff (.toBytes [4]) [(.val (.var 614)), (.addr (.var 616))])", "", "proof:OptArgs"),
     ("lean-usage-exits-zero", "Supervisor/CoreOpt.lean",
      "(.eff .exit [(.lit (.int (2 : Int)))])", "(.eff .exit [(.lit (.int (0 : Int)))])", "proof:OptArgs"),
+    ("lean-main-skips-join", "Supervisor/CoreOpt.lean", ", (.eff .wait [(.var 403)])]", "]", "proof:OptArgs"),
     ("lean-uleb-one-short", "Supervisor/GooseSem.lean", "if n < 128 then", "if n < 127 then", "proof:OptWire"),
     ("lean-sorry", "Supervisor/Invariant.lean",
      "  | step e _ hs ih => exact apply_Inv ih hs", "  | step e _ hs ih => sorry", "audit"),
@@ -810,7 +814,7 @@ CORE_MUTANTS = (
 
 PROOF_FILES = ("CoreRefines", "CoreDriver", "Shell", "Crash", "System", "Terminate", "OptRefines", "OptCalls",
                "OptThreads", "OptSup", "OptStart", "GooseLift", "OptSystem", "OptMain", "OptWhole",
-               "OptArgs", "OptWire")
+               "OptArgs", "OptWire", "OptFinal")
 
 
 def core_caught(name: str, file: str, old: str, new: str, work: Path) -> bool:
