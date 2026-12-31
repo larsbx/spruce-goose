@@ -1048,10 +1048,11 @@ requests as steps:
 
 | step | when | effect |
 |---|---|---|
-| `sys` | any step of `OptWhole` that leaves `main` in place | as there |
+| `sys` | any step of `OptWhole` that leaves `main` in place, before `halt` | as there |
 | `leave` | `main`'s exit at END, holding `args` and messages `O` | `main` leaves; `post := joining args O` |
 | `join` | no thread is the supervisor (specialization 7) | `post := writing args O` |
 | `write w` | | `post := done args O w`, for either answer `w` |
+| `halt` | `main` has written | `post := exited args O w`: the process ends, and no thread steps again |
 
 `thread_wait` waits for one thread, the supervisor, so the join's guard reads the whole thread
 list. `GooseRt.Run` has no such action, so `FStep` adds it beside `Run` rather than changing it:
@@ -1062,8 +1063,8 @@ queues as they are.
 |---|---|
 | `final_safe` | no thread aborts |
 | `final_terminates` | every run is finite: `(rank post, OptWhole's measure)` decreases lexicographically |
-| `final_progress` | until every thread has returned and `main` is done, some step is enabled; in particular the join is not waited on forever |
-| `final_ends` | from every reachable state, a run reaches the end |
+| `final_progress` | until `main` returns, some step is enabled; in particular the join is not waited on forever |
+| `final_ends` | from every reachable state, a run reaches `main`'s return |
 | `final_file` | once `main` is past END with `O' ++ [e]`, there is a finished state `c` of the live shell (all done, all idle, its log replayed by the model). For any answers to the join and the write, `main`'s code makes `start`'s requests, a `get` per message, the join, then the write of `traceFile nw nj (logInts c.log) (α init :: snaps init c.log).flatten`, then its report |
 
 `final_file` puts the pieces together:
@@ -1082,9 +1083,9 @@ Supporting lemmas:
 **Control:** `main` skipping `thread_wait` (`lean-main-skips-join`) breaks `OptArgs`. Its requests
 no longer begin with the join that `final_file` relates to the `join` step.
 
-**Not covered.** The process ending: when `main` returns, Goose ends the process, and threads
-still running (monitors past their last request) stop. `FSys` lets them finish instead. Neither
-can change the file or the queues.
+**The process ending.** When `main` returns, Goose ends the process, and threads still running
+(monitors past their last request) stop. `halt` is that step: after it, `sys` is disabled. The
+file is fixed once `main` passes END (`final_file`), so stopping the others cannot change it.
 
 **Controls**, each of which must break `OptArgs.lean`:
 - `parse_int` accepts no `9`;
@@ -1140,8 +1141,7 @@ stated semantics for the fragment. What remains is outside the model:
   - `GooseSem` and `GooseRt` as Goose's meaning.
 
   Code generation, gcc and the runtime stay tested (MBT, trace validation, and the Lean–Goose byte
-  equality). Outside the formal claim, as stated in their sections: the process ending while
-  monitors are still running, and stack exhaustion.
+  equality). Outside the formal claim: stack exhaustion and other failures outside the language.
 - **`goose2lean.py` is out of the trusted base for the compiled program.** The `OptFinal` theorems
   above state no translated code: sizes are bounds, the end is a state of the model, and the only
   declaration they use from `Core.lean` is the record `Core.Rec` (three integers). `Core.lean` is

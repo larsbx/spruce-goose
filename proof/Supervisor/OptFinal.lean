@@ -10,10 +10,11 @@ supervisor has returned, and `write_file`, which the operating system answers wi
 failure (`OptArgs.main_runs`). Neither touches a queue. Here they are steps of the system:
 - `leave`: `main` passes END, holding the messages `O` it received;
 - `join`: enabled once no supervisor thread is running;
-- `write w`: the file is written (`w`) or not.
+- `write w`: the file is written (`w`) or not;
+- `halt`: `main` returns, and the process ends; threads still running stop where they are.
 
-The other threads go on as before throughout. The theorems: no abort, every run finite, no
-state stuck before the end, and the file written is the checker's file of a finished model run.
+Until `halt` the other threads go on as before. The theorems: no abort, every run finite, no
+state stuck before `main` returns, and the file written is the checker's file of a finished model run.
 -/
 
 set_option linter.unusedVariables false
@@ -29,9 +30,15 @@ inductive Post where
   | joining (args : List V) (O : List Logged)
   | writing (args : List V) (O : List Logged)
   | done (args : List V) (O : List Logged) (w : Bool)
+  | exited (args : List V) (O : List Logged) (w : Bool)
 
 def Post.rank : Post → Nat
-  | .collecting => 3 | .joining .. => 2 | .writing .. => 1 | .done .. => 0
+  | .collecting => 4 | .joining .. => 3 | .writing .. => 2 | .done .. => 1 | .exited .. => 0
+
+/-- The process has ended: `main` returned. -/
+def Post.over : Post → Bool
+  | .exited .. => true
+  | _ => false
 
 structure FSys where
   p : WSys
@@ -51,7 +58,8 @@ def IsSup : WSt → Prop
 def HasMain (p : WSys) : Prop := ∃ t ∈ p.threads, IsMain t
 
 inductive FStep (d : Nat) (φ : Nat → Nat) : FSys → FSys → Prop where
-  | sys {p p' : WSys} {post : Post} : WStep d φ p p' → (HasMain p → HasMain p') → FStep d φ ⟨p, post⟩ ⟨p', post⟩
+  | sys {p p' : WSys} {post : Post} : WStep d φ p p' → (HasMain p → HasMain p') → post.over = false →
+      FStep d φ ⟨p, post⟩ ⟨p', post⟩
   | leave {p : WSys} {l₁ l₂ : List WSt} {args : List V} {O : List Logged} {k : Nat} : p.aborted = false →
       p.threads = l₁ ++ .main args O k :: l₂ → wprog d φ (.main args O k) = some .exit →
       FStep d φ ⟨p, .collecting⟩ ⟨{ p with threads := l₁ ++ l₂ }, .joining args O⟩
@@ -59,6 +67,9 @@ inductive FStep (d : Nat) (φ : Nat → Nat) : FSys → FSys → Prop where
       FStep d φ ⟨p, .joining args O⟩ ⟨p, .writing args O⟩
   | write {p : WSys} {args : List V} {O : List Logged} (w : Bool) : p.aborted = false →
       FStep d φ ⟨p, .writing args O⟩ ⟨p, .done args O w⟩
+  /-- `main` returns, and the process ends: the threads still running stop where they are. -/
+  | halt {p : WSys} {args : List V} {O : List Logged} {w : Bool} : p.aborted = false →
+      FStep d φ ⟨p, .done args O w⟩ ⟨p, .exited args O w⟩
 
 def fsys0 (nw nj pm : Int) : FSys := ⟨wsys0 nw nj pm, .collecting⟩
 
@@ -72,10 +83,11 @@ variable {d : Nat} {φ : Nat → Nat} {nw nj pm : Int}
 /-- Every step is a step of `OptWhole`, or leaves its state as it is. -/
 theorem fstep_w {s s' : FSys} (h : FStep d φ s s') : WStep d φ s.p s'.p ∨ s'.p = s.p := by
   cases h with
-  | sys h _ => exact .inl h
+  | sys h _ _ => exact .inl h
   | leave ha ht hx => exact .inl (.exit ha ht hx)
   | join => exact .inr rfl
   | write => exact .inr rfl
+  | halt => exact .inr rfl
 
 theorem freach_w {s : FSys} (h : FReach d φ (fsys0 nw nj pm) s) : WReach d φ nw nj pm s.p := by
   induction h with
@@ -208,7 +220,7 @@ def Left (d : Nat) (φ : Nat → Nat) (nw nj pm : Int) (args : List V) (O : List
 
 def Post.Held (d : Nat) (φ : Nat → Nat) (nw nj pm : Int) : Post → Prop
   | .collecting => True
-  | .joining a O | .writing a O | .done a O _ => Left d φ nw nj pm a O
+  | .joining a O | .writing a O | .done a O _ | .exited a O _ => Left d φ nw nj pm a O
 
 def FInv (d : Nat) (φ : Nat → Nat) (nw nj pm : Int) (s : FSys) : Prop :=
   (s.post = .collecting → HasMain s.p) ∧ (s.post ≠ .collecting → ¬HasMain s.p) ∧ s.post.Held d φ nw nj pm
@@ -240,7 +252,7 @@ theorem finv {s : FSys} (h : FReach d φ (fsys0 nw nj pm) s) : FInv d φ nw nj p
   | @step s s' hr hs ih =>
     obtain ⟨i1, i2, i3⟩ := ih
     cases hs with
-    | sys hw hm =>
+    | sys hw hm _ =>
       exact ⟨fun hc => hm (i1 hc), fun hc => no_main hw (i2 hc), i3⟩
     | @leave p l₁ l₂ a O k ha ht hx =>
       have hp := freach_w hr
@@ -249,6 +261,7 @@ theorem finv {s : FSys} (h : FReach d φ (fsys0 nw nj pm) s) : FInv d φ nw nj p
       exact main_alone hφ h0 hpm hp ht rfl t htt htm
     | join => exact ⟨fun h => Post.noConfusion h, fun _ => i2 (fun h => Post.noConfusion h), i3⟩
     | write => exact ⟨fun h => Post.noConfusion h, fun _ => i2 (fun h => Post.noConfusion h), i3⟩
+    | halt => exact ⟨fun h => Post.noConfusion h, fun _ => i2 (fun h => Post.noConfusion h), i3⟩
 
 /-- **Safety.** No thread aborts, before or after the join and the write. -/
 theorem final_safe {s : FSys} (h : FReach d φ (fsys0 nw nj pm) s) : s.p.aborted = false :=
@@ -274,34 +287,41 @@ theorem final_terminates : Acc (fun s' s => FStep d φ s s') (fsys0 nw nj pm) :=
       refine ⟨_, fun s' hst => ?_⟩
       have hs' := FReach.step hs hst
       cases hst with
-      | sys hw _ => exact ihp _ hw _ hn hs'
+      | sys hw _ _ => exact ihp _ hw _ hn hs'
       | leave => exact ihn _ (by simp [Post.rank] at hn ⊢; omega) _ rfl hs'
       | join => exact ihn _ (by simp [Post.rank] at hn ⊢; omega) _ rfl hs'
       | write => exact ihn _ (by simp [Post.rank] at hn ⊢; omega) _ rfl hs'
+      | halt => exact ihn _ (by simp [Post.rank] at hn ⊢; omega) _ rfl hs'
 
-/-- **No deadlock.** Until every thread has returned and the file is written or refused, one
-can step: in particular, the join is not waited on forever. -/
-theorem final_progress {s : FSys} (h : FReach d φ (fsys0 nw nj pm) s)
-    (hne : ¬(s.p.threads = [] ∧ ∃ a O w, s.post = .done a O w)) : ∃ s', FStep d φ s s' := by
+/-- **No deadlock.** Until `main` returns, some step is enabled: in particular the join is
+not waited on forever. -/
+theorem final_progress {s : FSys} (h : FReach d φ (fsys0 nw nj pm) s) (hne : s.post.over = false) :
+    ∃ s', FStep d φ s s' := by
   obtain ⟨i1, i2, -⟩ := finv hφ h0 hpm h
   have hp := freach_w h
   have ha := final_safe hφ h0 hpm h
   obtain ⟨p, post⟩ := s
-  by_cases ht : p.threads = []
-  · cases post with
-    | collecting => obtain ⟨t, htt, -⟩ := i1 rfl; simp [ht] at htt
-    | joining a O => exact ⟨_, .join ha (by simp [ht])⟩
-    | writing a O => exact ⟨_, .write true ha⟩
-    | done a O w => exact absurd ⟨ht, a, O, w, rfl⟩ hne
-  · obtain ⟨p', hw⟩ := main_progress hφ h0 hpm hp ht
-    by_cases hm : HasMain p → HasMain p'
-    · exact ⟨_, .sys hw hm⟩
-    · have hm' : HasMain p := Classical.byContradiction fun hc => hm (fun h => absurd h hc)
-      have hn' : ¬HasMain p' := fun h => hm (fun _ => h)
-      obtain ⟨l₁, l₂, a, O, k, ha', hts, hx, -⟩ := drop_main hw hm' hn'
-      cases post with
-      | collecting => exact ⟨_, .leave ha' hts hx⟩
-      | _ => exact absurd hm' (i2 (fun h => Post.noConfusion h))
+  -- a step of the other threads, which does not take `main` away
+  have other : p.threads ≠ [] → ¬HasMain p → ∃ s', FStep d φ ⟨p, post⟩ s' := fun ht hm => by
+    obtain ⟨p', hw⟩ := main_progress hφ h0 hpm hp ht
+    exact ⟨_, .sys hw (fun h => absurd h hm) hne⟩
+  cases post with
+  | collecting =>
+    have hm := i1 rfl
+    have ht : p.threads ≠ [] := by obtain ⟨t, htt, -⟩ := hm; intro h; simp [h] at htt
+    obtain ⟨p', hw⟩ := main_progress hφ h0 hpm hp ht
+    by_cases hm' : HasMain p'
+    · exact ⟨_, .sys hw (fun _ => hm') rfl⟩
+    · obtain ⟨l₁, l₂, a, O, k, ha', hts, hx, -⟩ := drop_main hw hm hm'
+      exact ⟨_, .leave ha' hts hx⟩
+  | joining a O =>
+    by_cases hs : ∀ t ∈ p.threads, ¬IsSup t
+    · exact ⟨_, .join ha hs⟩
+    · have ht : p.threads ≠ [] := fun h => hs (by simp [h])
+      exact other ht (i2 (fun h => Post.noConfusion h))
+  | writing a O => exact ⟨_, .write true ha⟩
+  | done a O w => exact ⟨_, .halt ha⟩
+  | exited => simp [Post.over] at hne
 
 /-- Where `main` left `collect`: on its arguments, after END, with the queue empty behind it. -/
 theorem left_ended {J : Nat} (hJ0 : nj = J) {a : List V} {O : List Logged} (hl : Left d φ nw nj pm a O) :
@@ -338,7 +358,7 @@ The file is `traceFile nw nj (logInts c.log) states`: the header, every event of
 accepted, and α of the model's state at the start and after each event. This is what
 `Wire.replay` writes for that log, and what the trace checker reads. -/
 theorem final_file {s : FSys} (h : FReach d φ (fsys0 nw nj pm) s) {a : List V} {O : List Logged}
-    (hO : s.post = .joining a O ∨ s.post = .writing a O ∨ ∃ w, s.post = .done a O w) :
+    (hO : s.post = .joining a O ∨ s.post = .writing a O ∨ (∃ w, s.post = .done a O w) ∨ ∃ w, s.post = .exited a O w) :
     ∃ (J : Nat) (c : Cfg) (O' : List Logged) (e : Logged), nj = J ∧ a = margs nw J pm ∧ O = O' ++ [e] ∧
       Live.Reach nw nj c ∧ allDone (abs c.sh.s) ∧ (∀ w, w < c.sh.s.slot.length → (abs c.sh.s).slot w = .idle) ∧
       Replays (init nw.toNat J) c.log (abs c.sh.s) ∧
@@ -354,7 +374,7 @@ theorem final_file {s : FSys} (h : FReach d φ (fsys0 nw nj pm) s) {a : List V} 
   have hb := accepts_iff.mp h0
   have hs := (finv hφ h0 hpm h).2.2
   have hl : Left d φ nw J pm a O := by
-    rcases hO with h' | h' | ⟨w, h'⟩ <;> rw [h'] at hs <;> exact hs
+    rcases hO with h' | h' | ⟨w, h'⟩ | ⟨w, h'⟩ <;> rw [h'] at hs <;> exact hs
   obtain ⟨rfl, O', e, rfl, hO', he⟩ := left_ended hφ h0 hpm rfl hl
   -- the system's view, as in `main_trace`
   obtain ⟨p₀, k, hp, hm, hx⟩ := hl
@@ -393,23 +413,25 @@ theorem final_file {s : FSys} (h : FReach d φ (fsys0 nw nj pm) s) {a : List V} 
     (by omega) (by simp [fits]; omega) hO'.1 hO'.2 he hF
   exact ⟨σ', hev, by rw [hlog, hsteps, hstates, hlen]⟩
 
-/-- **Every run ends with the file written or refused.** From every reachable state, some run
-reaches one where every thread has returned and `main` is done; by `final_terminates` and
-`final_progress`, every maximal run does. -/
+/-- **Every run ends.** From every reachable state, some run reaches `main`'s return; by
+`final_terminates` and `final_progress`, every maximal run does. -/
 theorem final_ends {s : FSys} (h : FReach d φ (fsys0 nw nj pm) s) :
-    ∃ s', FReach d φ (fsys0 nw nj pm) s' ∧ s'.p.threads = [] ∧ ∃ a O w, s'.post = .done a O w := by
+    ∃ s', FReach d φ (fsys0 nw nj pm) s' ∧ ∃ a O w, s'.post = .exited a O w := by
   have hA : Acc (fun s' s => FStep d φ s s') s := by
     induction h with
     | init => exact final_terminates hφ h0 hpm
     | step _ hs ih => exact ih.inv hs
   induction hA with
   | intro s _ ih =>
-    by_cases hd : s.p.threads = [] ∧ ∃ a O w, s.post = .done a O w
-    · exact ⟨s, h, hd⟩
+    cases hd : s.post.over
     · obtain ⟨s', hs'⟩ := final_progress hφ h0 hpm h hd
       exact ih s' hs' (.step h hs')
+    · obtain ⟨p, post⟩ := s
+      cases post <;> simp [Post.over] at hd
+      exact ⟨_, h, _, _, _, rfl⟩
 
 end
+
 /-! ## The statements without `Core`
 
 The theorems above take `Core.shell_new nw nj` accepting as premise and speak of a state of the
@@ -456,18 +478,18 @@ theorem safe {s : FSys} (h : FReach d φ (fsys0 nw nj pm) s) : s.p.aborted = fal
 theorem terminates : Acc (fun s' s => FStep d φ s s') (fsys0 nw nj pm) :=
   final_terminates hφ (accepts_iff.mpr hb) hpm
 
-theorem no_deadlock {s : FSys} (h : FReach d φ (fsys0 nw nj pm) s)
-    (hne : ¬(s.p.threads = [] ∧ ∃ a O w, s.post = .done a O w)) : ∃ s', FStep d φ s s' :=
+theorem no_deadlock {s : FSys} (h : FReach d φ (fsys0 nw nj pm) s) (hne : s.post.over = false) :
+    ∃ s', FStep d φ s s' :=
   final_progress hφ (accepts_iff.mpr hb) hpm h hne
 
 theorem ends {s : FSys} (h : FReach d φ (fsys0 nw nj pm) s) :
-    ∃ s', FReach d φ (fsys0 nw nj pm) s' ∧ s'.p.threads = [] ∧ ∃ a O w, s'.post = .done a O w :=
+    ∃ s', FReach d φ (fsys0 nw nj pm) s' ∧ ∃ a O w, s'.post = .exited a O w :=
   final_ends hφ (accepts_iff.mpr hb) hpm h
 
 /-- **The file**, as `final_file`, with the end a state `t` of the model: the log replays from
 `init` to `t`, every job done and every worker idle in `t`. -/
 theorem writes {s : FSys} (h : FReach d φ (fsys0 nw nj pm) s) {a : List V} {O : List Logged}
-    (hO : s.post = .joining a O ∨ s.post = .writing a O ∨ ∃ w, s.post = .done a O w) :
+    (hO : s.post = .joining a O ∨ s.post = .writing a O ∨ (∃ w, s.post = .done a O w) ∨ ∃ w, s.post = .exited a O w) :
     ∃ (J : Nat) (log : List Core.Rec) (t : State) (O' : List Logged) (e : Logged), nj = J ∧ a = margs nw J pm ∧
       O = O' ++ [e] ∧ Replays (init nw.toNat J) log t ∧ allDone t ∧ (∀ w, w < nw.toNat → t.slot w = .idle) ∧
       ∀ (n y F : Nat) (a0 a1 a2 a3 path : List Int) (aj : V) (w : Bool), Arg F a1 → Arg F a2 → Arg F a3 →
