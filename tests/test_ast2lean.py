@@ -55,10 +55,15 @@ class Print(unittest.TestCase):
         self.assertEqual(p.e(loop), "(.forN 3 (.var 2) sp7_b0)")
         self.assertEqual(p.bodies, [("sp7_b0", ".cont")])
 
+    def test_division_and_compound_assignment(self):
+        self.assertEqual(pr().e({"k": "Binary", "op": "/", "a": lit(1), "b": lit(1), "t": "i32"}),
+                         "(.bin .div 32 (.lit (.int (1 : Int))) (.lit (.int (1 : Int))))")
+        self.assertEqual(pr().e({"k": "Assign", "op": "+=", "lval": var(2, "i32"), "rhs": lit(1)}),
+                         "(.asg (.var 2) (.bin .add 32 (.var 2) (.lit (.int (1 : Int)))))")
+
     def test_refusals(self):
-        for n in ({"k": "Binary", "op": "/", "a": lit(1), "b": lit(1), "t": "i32"},
-                  {"k": "IntLit", "v": 1, "uns": True, "t": "u32"},
-                  {"k": "Assign", "op": "+=", "lval": var(2, "i32"), "rhs": lit(1)},
+        for n in ({"k": "IntLit", "v": 1, "uns": True, "t": "u32"},
+                  {"k": "Assign", "op": "+=", "lval": var(1, "S&"), "rhs": lit(1)},
                   {"k": "Lambda"},
                   {"k": "Block", "unsupported": True}):
             with self.assertRaises(A.Refused):

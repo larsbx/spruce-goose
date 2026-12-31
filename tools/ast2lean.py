@@ -16,12 +16,17 @@ inlined block through LAST's, under HOST's id, with parameters as above. What th
 declare is their result, read off the store.
 """
 import json
+from pathlib import Path
 import sys
 
 WIDTH = {"i8": 8, "i16": 16, "i32": 32, "i64": 64}
-BOPS = {"+": "add", "-": "sub", "*": "mul", "%": "rem", "<": "lt", "<=": "le", ">": "gt", ">=": "ge",
+BOPS = {"+": "add", "-": "sub", "*": "mul", "/": "div", "%": "rem", "<": "lt", "<=": "le", ">": "gt", ">=": "ge",
         "==": "eq", "!=": "ne"}
-ARITH = {"+", "-", "*", "%"}
+ARITH = {"+", "-", "*", "/", "%"}
+# The operating system's functions (`stdlib/os.goose`, declared without a body), by name.
+EXTERNS = {"arg_count": "argc", "arg": "arg", "write_file": "write"}
+# Builtins on evaluated values: how each is printed.
+VALUED = {"print": "print", "exit": "exit", "abort": "abort", "str": "str"}
 QUEUES = []          # message types, in queue order (--queues=A,B)
 
 
@@ -35,6 +40,12 @@ def width(t):
     return WIDTH[t]
 
 
+def fkey(f):
+    """A file as the options name it: the program's own by its path, the standard library's
+    as `stdlib/<name>`, wherever the compiler is installed."""
+    return f if f.startswith("src/") else "stdlib/" + Path(f).name
+
+
 def is_ref(t):
     return isinstance(t, str) and t.endswith("&")
 
@@ -43,6 +54,8 @@ class Printer:
     def __init__(self, doc):
         self.vars = {v["id"]: v for v in doc["vars"]}
         self.specs = {s["id"]: s for s in doc["specs"]}
+        self.externs = {s["id"]: s["name"] for s in doc["specs"]
+                        if s.get("body", 0) is None and fkey(s["file"]) == "stdlib/os.goose"}
         self.bodies = []      # (name, term): loop bodies, each its own definition
         self.nbodies = 0
         self.prefix = ""
@@ -50,6 +63,8 @@ class Printer:
         self.seen = []        # (file of the specialization printing it, id)
         self.file = None
         self.printed = {}     # a block printed as a definition of its own: node -> its name
+        self.named = {}       # a loop body printed as a definition: id -> (node, its name)
+        self.whiles = {}      # a `while` as `loop { if c { b } else { break } }`: id -> (node, that)
 
     def v(self, i):
         """A variable id as printed: renumbered densely from --varbase, in order of id."""
@@ -62,8 +77,12 @@ class Printer:
         return "[" + ", ".join(str(self.v(i)) for i in ids) + "]"
 
     def body(self, n):
-        """A loop body, printed as a definition of its own so that a proof can name it."""
+        """A loop body, printed as a definition of its own so that a proof can name it; a body
+        already printed (a part of one specialization that another contains) by its name."""
+        if id(n) in self.named:
+            return self.named[id(n)][1]
         name = f"{self.prefix}_b{self.nbodies}"
+        self.named[id(n)] = (n, name)
         self.nbodies += 1
         self.bodies.append((name, self.e(n)))     # after any body nested in it
         return name
@@ -183,7 +202,18 @@ class Printer:
             f = "spawn" if b == "thread_spawn" else "spawnC"
             return f"(.eff (.{f} {n['spec']}) {self.list(a[1:], self.value)})"
         if b == "thread_wait":
+            if len(a) != 1:
+                raise Refused("thread_wait with a message")
             return f"(.eff .wait [{self.e(a[0])}])"
+        if b in VALUED:
+            return f"(.eff .{VALUED[b]} {self.list(a, self.value)})"
+        if b == "to_bytes":
+            if len(a) != 2 or any(e not in WIDTH for e in n["elems"]):
+                raise Refused("to_bytes other than appended, of integers or records of them")
+            lay = [WIDTH[e] // 8 for e in n["elems"]]
+            return f"(.eff (.toBytes {lay}) [{self.value(a[0])}, (.addr {self.e(a[1])})])"
+        if b is None and n["spec"] is not None and self.externs.get(n["spec"]) in EXTERNS:
+            return f"(.eff .{EXTERNS[self.externs[n['spec']]]} {self.args(n, n['spec'])})"
         if b is not None or n["fnval"]:
             raise Refused(f"builtin {b}" if b else "function value call")
         if n["dispatch"]:
@@ -202,6 +232,17 @@ class Printer:
         if t not in QUEUES:
             raise Refused(f"queue of type {t}")
         return QUEUES.index(t)
+
+    def n_While(self, n, t):
+        if n["hoists"] or n["countdown"]:
+            raise Refused("while with hoisted reads or counting down")
+        if id(n) not in self.whiles:
+            self.whiles[id(n)] = (n, {"k": "IfExpr", "t": None, "cond": n["cond"], "then": n["body"],
+                                      "else": {"k": "Break", "t": None, "val": None}})
+        return f"(.loopE {self.body(self.whiles[id(n)][1])})"
+
+    def n_StrLit(self, n, t):
+        return "(.lit (.arr [" + ", ".join(f"(.int {b})" for b in n["v"].encode()) + "]))"
 
     def n_LoopExpr(self, n, t):
         if n["hoists"]:
@@ -257,9 +298,12 @@ class Printer:
         return f"(.decl {self.vs(n['defs'])} {self.e(init) if keep else self.value(init)})"
 
     def n_Assign(self, n, t):
-        if n["op"] != "=":
-            raise Refused(f"assignment {n['op']}")
-        return f"(.asg {self.e(n['lval'])} {self.value(n['rhs'])})"
+        lv, op = n["lval"], n["op"]
+        if op == "=":
+            return f"(.asg {self.e(lv)} {self.value(n['rhs'])})"
+        if op[:-1] not in ARITH or lv["k"] != "Ident" or is_ref(lv["t"]):
+            raise Refused(f"assignment {op} to other than a variable")
+        return f"(.asg {self.e(lv)} (.bin .{BOPS[op[:-1]]} {width(lv['t'])} {self.e(lv)} {self.value(n['rhs'])}))"
 
     def n_IncDec(self, n, t):
         d = {"++": 1, "--": -1}[n["op"]]
@@ -333,26 +377,44 @@ def main(path, module, ns, file, *names):
     doc = json.load(open(path))
     pr = Printer(doc)
     files = file.split(",")
-    specs = [s for s in doc["specs"] if s["file"] in files and s["name"] in names]
+    specs = [s for s in doc["specs"] if fkey(s["file"]) in files and s["name"] in names]
     missing = set(names) - {s["name"] for s in specs}
     if missing:
         raise Refused(f"no specialization of {sorted(missing)}")
     specs += [inlined(doc, *opt["inline"].split(":"))] if "inline" in opt else []
     specs += [segment(doc, *opt["segment"].split(":"))] if "segment" in opt else []
+    # --whole=FN:BASE: FN entire as `FN_whole`, its variables numbered as the parts above
+    # number them and the rest densely from BASE, so that it contains their terms.
+    whole = opt["whole"].split(":") if "whole" in opt else None
+    wspec = None
+    if whole:
+        [wspec] = [s for s in doc["specs"] if s["name"] == whole[0] and fkey(s["file"]) in files] or [None]
+        if wspec is None:
+            raise Refused(f"no specialization of {whole[0]}")
     out = [f"import Supervisor.{base.split(':')[0] if base else 'GooseSem'}", "",
            f"/-! Generated by tools/ast2lean.py from `goose --ast-json` ({doc['stage']}) of `{file}`;",
            "do not edit. Each definition is one specialization: its parameters and body. -/", "",
            f"namespace {ns}", "open GS", ""]
-    if "varbase" in opt:          # a first pass collects the ids, the second prints them
-        for s in specs:           # densely per file: FILE:BASE,... (or one BASE for all)
-            pr.prefix, pr.bodies, pr.nbodies, pr.file = "", [], 0, s["file"]
+
+    def ids(ss):                  # a first pass: the variable ids `ss` use, with their files
+        pr.ren, pr.seen = None, []
+        for s in ss:
+            pr.prefix, pr.bodies, pr.nbodies, pr.file = "", [], 0, fkey(s["file"])
             pr.vs(s["params"]), pr.e(s["body"])
+        pr.named, pr.whiles = {}, {}
+        return pr.seen
+    if "varbase" in opt:          # renumbered densely per file: FILE:BASE,... (or one BASE for all)
+        seen = ids(specs)
         bases = dict(x.rsplit(":", 1) for x in opt["varbase"].split(",")) if ":" in opt["varbase"] \
             else {f: opt["varbase"] for f in files}
-        pr.ren = {}
+        ren = {}
         for f in files:
-            ids = sorted({i for g, i in pr.seen if g == f})
-            pr.ren.update({i: int(bases[f]) + k for k, i in enumerate(ids)})
+            fids = sorted({i for g, i in seen if g == f})
+            ren.update({i: int(bases[f]) + k for k, i in enumerate(fids)})
+        if whole:
+            rest = sorted({i for _, i in ids([wspec])} - set(ren))
+            ren.update({i: int(whole[1]) + k for k, i in enumerate(rest)})
+        pr.ren = ren
     else:
         pr.ren = {i: i for i in doc and (v["id"] for v in doc["vars"])}
     for s in specs:
@@ -363,6 +425,13 @@ def main(path, module, ns, file, *names):
             out += [f"/-- A loop body of specialization {s['id']}. -/", f"def {name} : E :=", f"  {term}", ""]
         out += [f"/-- `{s['name']}`, specialization {s['id']}. -/",
                 f"def sp{s['id']} : List Nat × E :=", f"  ({pr.vs(s['params'])}, {body})", ""]
+    if whole:
+        pr.prefix, pr.bodies, pr.nbodies = f"{whole[0]}_whole", [], 0
+        body = pr.e(wspec["body"])
+        for name, term in pr.bodies:
+            out += [f"/-- A loop body of `{whole[0]}`. -/", f"def {name} : E :=", f"  {term}", ""]
+        out += [f"/-- `{whole[0]}` entire, specialization {wspec['id']}. -/",
+                f"def {whole[0]}_whole : List Nat × E :=", f"  ({pr.vs(wspec['params'])}, {body})", ""]
     out += ["/-- The program: every specialization above, by id. -/", "def prog : Prog",
             *[f"  | {s['id']} => some sp{s['id']}" for s in specs],
             f"  | n => {base.split(':')[1]}.prog n" if base else "  | _ => none", "",

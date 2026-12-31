@@ -1,9 +1,9 @@
 diff --git a/src/ast_json.h b/src/ast_json.h
 new file mode 100644
-index 00000000..cc5b3e48
+index 00000000..0fde8fe1
 --- /dev/null
 +++ b/src/ast_json.h
-@@ -0,0 +1,286 @@
+@@ -0,0 +1,302 @@
 +// The checked program as JSON (--ast-json): every specialization of the
 +// program's own files, as the pass that follows the dump sees it. Taken after
 +// typecheck, and again after the optimizer and BCE, which is the tree codegen
@@ -128,6 +128,21 @@ index 00000000..cc5b3e48
 +                Key("args"); Nodes(x->ArgNodes());
 +                // push and clear: the capacity of the array they change.
 +                Key("cap"); Int(x->ArgNodes().empty() ? -1 : Cap(x->ArgNodes()[0]->exprtype));
++                // to_bytes: the element's layout, the types of its fields in
++                // order (a struct's; otherwise the one, the element's own).
++                if (x->builtin == B_TO_BYTES) {
++                    auto t = x->ArgNodes()[0]->exprtype;
++                    while (t->kind == TY_REF) t = t->ref->sub;
++                    auto e = t->kind == TY_SLICE ? t->sub : t->arr->sub;
++                    Key("elems");
++                    if (e->kind == TY_STRUCT && e->struc->args.empty()) {
++                        vector<const Field *> fs;
++                        for (auto &f : e->struc->st->fields) fs.push_back(&f);
++                        List(fs, [&](const Field *f) { if (f->ispad) Str("pad"); else Type(f->type); });
++                    } else {
++                        s += '['; Type(e); s += ']';
++                    }
++                }
 +                break;
 +            }
 +            case NK_Index: {
@@ -246,14 +261,15 @@ index 00000000..cc5b3e48
 +    }
 +
 +    // Specializations declared in the program's own files; after the
-+    // optimizer, only the live ones (codegen emits no others).
++    // optimizer, only the live ones (codegen emits no others), the standard
++    // library's live ones included.
 +    void Program(const char *stage, bool liveonly) {
 +        s += "{\"format\":\"goose-ast-json-v1\",\"stage\":";
 +        Str(stage);
 +        Key("specs");
 +        vector<FnSpec *> specs;
 +        for (auto sp : ast.fnspecs)
-+            if (sp->sf && !ast.StdlibFile(sp->sf->line.fileidx) && (!liveonly || sp->live))
++            if (sp->sf && (ast.StdlibFile(sp->sf->line.fileidx) ? liveonly && sp->live : !liveonly || sp->live))
 +                specs.push_back(sp);
 +        List(specs, [&](FnSpec *sp) {
 +            s += "{\"id\":"; Int(sp->id);

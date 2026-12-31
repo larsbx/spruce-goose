@@ -72,7 +72,7 @@ def fits (w : Nat) (x : Int) : Bool :=
   w = 0 ∨ (-(2 ^ (w - 1) : Int) ≤ x ∧ x < 2 ^ (w - 1))
 
 inductive Bop where
-  | add | sub | mul | rem | lt | le | gt | ge | eq | ne
+  | add | sub | mul | div | rem | lt | le | gt | ge | eq | ne
   deriving DecidableEq, Repr
 
 def veq : V → V → Bool
@@ -87,6 +87,8 @@ def bop (op : Bop) (w : Nat) : V → V → Except Fault V
     | .add => if fits w (x + y) then .ok (.int (x + y)) else .error .abort
     | .sub => if fits w (x - y) then .ok (.int (x - y)) else .error .abort
     | .mul => if fits w (x * y) then .ok (.int (x * y)) else .error .abort
+    | .div => if y = 0 then .error .abort       -- truncating, as Goose's `/`
+        else if fits w (x.tdiv y) then .ok (.int (x.tdiv y)) else .error .abort
     | .rem => if y = 0 then .error .abort else .ok (.int (x % y))   -- Euclidean, as Goose's `%`
     | .lt => .ok (.bool (decide (x < y)))
     | .le => .ok (.bool (decide (x ≤ y)))
@@ -113,9 +115,13 @@ def Pat.hit : Pat → V → Bool
 
 /-- An effect of the runtime (§11.2): a message to the queue of type `q`, the next
 message from it, starting a thread on specialization `sp`, running one contained,
-and waiting for a contained one. -/
+and waiting for a thread. Then the operating system's functions (`os.goose`): the
+argument count, appending an argument to an array, and writing a file; and the
+builtins that act on evaluated values: `print`, `exit`, `abort(msg)`, `str`, and
+`to_bytes(a, out)` for elements laid out as `lay`, the byte width of each field. -/
 inductive Fx where
   | qput (q : Nat) | qget (q : Nat) | spawn (sp : Nat) | spawnC (sp : Nat) | wait
+  | argc | arg | write | print | exit | abort | str | toBytes (lay : List Nat)
   deriving DecidableEq, Repr
 
 /-- An expression or statement of the checked tree. -/
@@ -250,11 +256,52 @@ abbrev LOG : Nat := 2000000
 abbrev ORC : Nat := 2000001
 abbrev FUEL : Nat := 2000002
 abbrev BUDGET : Nat := 2000003
+/-- The process's arguments, each an array of bytes; and the operating system's answers
+to the requests it answers (waiting for a thread, writing a file), in order. -/
+abbrev ARGV : Nat := 2000004
+abbrev ANS : Nat := 2000005
 
 /-- The requests a thread logs. -/
 def rqPut (q : Nat) (v : V) : V := .tag 0 [.int q, v]
 def rqSpawn (sp : Nat) (vs : List V) : V := .tag 1 [.int sp, .tup vs]
 def rqGet (q : Nat) : V := .tag 2 [.int q]
+def rqJoin (id : Int) : V := .tag 3 [.int id]
+def rqWrite (path data : V) : V := .tag 4 [path, data]
+def rqPrint (vs : List V) : V := .tag 5 [.tup vs]
+def rqExit (code : V) : V := .tag 6 [code]
+
+/-! ## Serialization (`to_bytes`)
+
+An array's image is a ULEB128 byte count, then its element region: each element's
+fields in order, each little-endian two's complement at its width. The tool prints a
+layout only for elements whose fields are all integers of one width, which C lays out
+without padding. Bytes are integers in `[0, 256)`. -/
+
+def uleb (n : Nat) : List V :=
+  if n < 128 then [.int n] else .int (n % 128 + 128) :: uleb (n / 128)
+decreasing_by omega
+
+/-- `x` as `w` bytes, least significant first. -/
+def le : Nat → Int → List V
+  | 0, _ => []
+  | w + 1, x => .int (x % 256) :: le w (x / 256)
+
+def fieldBytes : List Nat → List V → Option (List V)
+  | [], [] => some []
+  | w :: ws, .int x :: fs => (fieldBytes ws fs).map (le w x ++ ·)
+  | _, _ => none
+
+def elemBytes (lay : List Nat) : V → Option (List V)
+  | .int x => fieldBytes lay [.int x]
+  | .tag _ fs => fieldBytes lay fs
+  | _ => none
+
+def region (lay : List Nat) : List V → Option (List V)
+  | [] => some []
+  | x :: xs => (elemBytes lay x).bind fun a => (region lay xs).map (a ++ ·)
+
+def image (lay : List Nat) (xs : List V) : Option (List V) :=
+  (region lay xs).map fun r => uleb r.length ++ r
 
 def logs (σ : Store) (r : V) : Store :=
   upd σ LOG (match σ LOG with | .arr xs => .arr (xs ++ [r]) | _ => .arr [r])
@@ -277,7 +324,24 @@ def perform (σ : Store) (r : V) (k : Store → Res) : Res :=
   | .int b => if 0 < b then k (upd (logs σ r) BUDGET (.int (b - 1))) else .ok (.halt, logs σ r)
   | _ => .ok (.halt, logs σ r)
 
-/-- An effect, on its evaluated arguments. -/
+/-- A request the operating system answers: performed, then its answer, the next of `ANS`. -/
+def answer (σ : Store) (r : V) : Res :=
+  match σ ANS with
+  | .arr (a :: rest) => perform σ r fun σ => ret1 (upd σ ANS (.arr rest)) a
+  | _ => .ok (.halt, logs σ r)
+
+/-- Append `bs` to the array at place `(r, p)`. -/
+def append (σ : Store) (r : Nat) (p : List Nat) (bs : List V) : Res :=
+  need (getAt (σ r) p >>= asArr) fun xs => need (setAt (σ r) p (.arr (xs ++ bs))) fun v => ret1 (upd σ r v) .unit
+
+/-- Argument `i`, if there is one. -/
+def argAt (σ : Store) (i : Int) : List V :=
+  match σ ARGV with
+  | .arr as => if 0 ≤ i then (match as[i.toNat]? with | some (.arr a) => a | _ => []) else []
+  | _ => []
+
+/-- An effect, on its evaluated arguments. Text is not modelled: `print` logs its argument
+values, and `abort`'s message (built by `str`) is not observed. -/
 def effect (c : Calls) : Fx → List V → Store → Res
   | .qput q, [v], σ => need (deref σ v) fun v => perform σ (rqPut q v) fun σ => ret1 σ (.bool true)
   | .qget q, [], σ => match σ ORC with
@@ -290,6 +354,15 @@ def effect (c : Calls) : Fx → List V → Store → Res
       | .error .abort => ret1 σ (.bool false)
       | .error f => .error f
   | .wait, [.bool b], σ => ret1 σ (.bool b)
+  | .wait, [.int i], σ => answer σ (rqJoin i)
+  | .argc, [], σ => need (asArr (σ ARGV)) fun as => ret1 σ (.int as.length)
+  | .arg, [.int i, .ref r p], σ => append σ r p (argAt σ i)
+  | .write, [path, data], σ => answer σ (rqWrite path data)
+  | .print, vs, σ => perform σ (rqPrint vs) fun σ => ret1 σ .unit
+  | .exit, [code], σ => .ok (.halt, logs σ (rqExit code))
+  | .abort, [_], _ => .error .abort
+  | .str, vs, σ => ret1 σ (.tup vs)
+  | .toBytes lay, [a, .ref r p], σ => need (deref σ a >>= asArr) fun xs => need (image lay xs) (append σ r p)
   | _, _, _ => .error .stuck
 
 /-- A call's result, where its caller continues: its value, or a halt passed on. -/

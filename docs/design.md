@@ -857,7 +857,8 @@ SUBMIT per job, then the supervisor's spawn. It has no hypotheses: where `j as i
 sides abort.
 
 **Not covered here:** what `main` does before and after the block. `OptMain.lean` continues through
-`collect` (see "`main` draining the Logged queue"). And the source tree (`src.json`) is
+`collect` (see "`main` draining the Logged queue"), and `OptArgs.lean` covers `main` entire (see
+"`main` entire"). And the source tree (`src.json`) is
 not yet related to `Core.lean` directly: source ≡ `Core` still rests on `goose2lean.py`.
 
 **Controls:** each breaks `OptRefines.lean` or `OptCalls.lean`:
@@ -920,8 +921,8 @@ by `opt_fuel` every other such choice gives the same system. Call depth is `d + 
 
 **Trust.** The lifting adds no axiom. It rests on:
 - the entry: the process starts as `main`'s inlined `start` block, on `nw`, `nj` and `pm`. That
-  `main` reaches the block once, on the arguments it parsed and with no request before it, is read
-  off the tree, not proved. These theorems describe the Logged queue as the sequence of messages
+  `main` reaches the block once, on the arguments it parsed and with no request before it, is
+  `OptArgs.main_runs` (see "`main` entire"). These theorems describe the Logged queue as the sequence of messages
   put on it, as `sys_*` do; the next section adds `main` taking them off;
 - `ast2lean.py` (with `--inline`), the patch's dump, `GooseSem` and `GooseRt`; code generation,
   gcc and the runtime;
@@ -995,6 +996,104 @@ which runs the term against `mainRef`, the same result written as list operation
 on three message lists (28 observations). One list has a refused event and a refused probe. The
 proof shows the system never sends either, so only this test covers the count of refusals.
 
+## `main` entire (`OptArgs.lean`)
+
+The translator now prints `main` whole (`main_whole`, `--whole=main:600`), `parse_int` (`sp4`), and
+the operating-system effects `main` uses. `GooseSem` gains them:
+
+| effect | meaning |
+|---|---|
+| `arg_count()`, `arg(i, out)` | read `ARGV`, an array of byte arrays; nothing is logged |
+| `thread_wait(t)` | the request `rqJoin t`, answered by the next of `ANS` |
+| `write_file(p, b)` | the request `rqWrite p b`, answered by the next of `ANS` |
+| `print(…)` | the request `rqPrint` of its argument values (text is not modelled) |
+| `exit(c)` | logs `rqExit c` and halts |
+| `abort(…)` | the fault `abort` |
+| `to_bytes(a, out)` | appends `image lay a`: a ULEB128 byte count, then each element's fields little-endian |
+| `/` | truncating; division by zero, and `MIN / -1` at the width, abort |
+
+Each step from `σw args ans O b F` (arguments, the system's answers, the Logged messages,
+budget and loop bound) is a theorem:
+
+| theorem | statement |
+|---|---|
+| `parse_ev` | `parse_int(s, 10)` returns `(v, true)` iff `s` is an optional `+`/`-` then one or more decimal digits whose value `v` fits `i64`, else `(0, false)`; it writes only its own variables |
+| `arg_ev` | `let x = arg_int(k)` binds `x` to that value, or aborts |
+| `main_usage` | not four arguments: it logs `print(usage)` and `exit(2)` |
+| `main_badarg` | an argument that is not an integer: it aborts, having logged nothing |
+| `seg_done` (`OptMain`) | from any such store, `start` through `collect` logs `start`'s requests and one `get` per message, and changes nothing outside its own variables |
+| `save_ev` | `save_trace` makes one request: to write `traceBytes` to the path; its answer is the result |
+| `trace_some` | `traceBytes` exists for every run: the header `[MAGIC, 1, nw, nj]`, then the steps, then the states, each as `to_bytes` writes it |
+| `main_runs` | on integer arguments, once END has come: `start`'s requests, the `get`s, the join, the write of exactly those bytes, then `print`; it ends normally if the write succeeded, and exits with 1 if not |
+
+`main_runs` takes `nj < 2^31` (so `nj as i32` holds) and `fits 32 nw`. Both follow from `shell_new`
+accepting them, as `OptWhole` assumes. `main_done` is now `seg_done` at `mainRun`'s store, and
+`OptWhole` is unchanged.
+
+**The file is the checker's** (`OptWire.lean`). `trace_wire` proves `traceBytes` equal, byte for
+byte, to `traceFile`: `Wire.frame (Wire.ints [MAGIC, VERSION, nw, nj]) ++ Wire.frame (Wire.ints
+steps) ++ Wire.frame (Wire.ints states)`. That is the format the Lean model's `Wire.replay` writes
+and the trace checker reads, built with `ByteArray`, `putI32` and `Wire.uleb`. The lemmas behind it
+are `uleb_eq` (the two ULEB128 encoders), `putI32_eq` (`le 4` is two's-complement little-endian),
+`ints_eq` and `frame_eq`. `main_file` restates `main_runs` with `traceFile` in place of
+`traceBytes`. A sixth control, `GooseSem`'s `uleb` breaking one byte early, must break `OptWire`.
+Equality with `Wire.replay`'s *output* on the same steps is not stated: `replay` decodes with
+`unframe`, a `partial def`, which Lean cannot unfold.
+
+## `main` to the end, in the running system (`OptFinal.lean`)
+
+`OptWhole` ends `main` at END. The rest of `main` makes two requests that touch no queue:
+`thread_wait(sup)` and `write_file`. `FSys` is `OptWhole`'s system with `main`'s remaining
+requests as steps:
+
+| step | when | effect |
+|---|---|---|
+| `sys` | any step of `OptWhole` that leaves `main` in place, before `halt` | as there |
+| `leave` | `main`'s exit at END, holding `args` and messages `O` | `main` leaves; `post := joining args O` |
+| `join` | no thread is the supervisor (specialization 7) | `post := writing args O` |
+| `write w` | | `post := done args O w`, for either answer `w` |
+| `halt` | `main` has written | `post := exited args O w`: the process ends, and no thread steps again |
+
+`thread_wait` waits for one thread, the supervisor, so the join's guard reads the whole thread
+list. `GooseRt.Run` has no such action, so `FStep` adds it beside `Run` rather than changing it:
+every `sys` and `leave` step is a `Run` step (`fstep_w`), and `join`/`write` leave the threads and
+queues as they are.
+
+| theorem | statement |
+|---|---|
+| `final_safe` | no thread aborts |
+| `final_terminates` | every run is finite: `(rank post, OptWhole's measure)` decreases lexicographically |
+| `final_progress` | until `main` returns, some step is enabled; in particular the join is not waited on forever |
+| `final_ends` | from every reachable state, a run reaches `main`'s return |
+| `final_file` | once `main` is past END with `O' ++ [e]`, there is a finished state `c` of the live shell (all done, all idle, its log replayed by the model). For any answers to the join and the write, `main`'s code makes `start`'s requests, a `get` per message, the join, then the write of `traceFile nw nj (logInts c.log) (α init :: snaps init c.log).flatten`, then its report |
+
+`final_file` puts the pieces together:
+- `main_trace`'s run, through `ended`;
+- `main_runs`, `main`'s code, given its arguments and the answers;
+- `trace_wire`, the checker's byte format.
+
+So the file a finished process writes is `Wire.replay`'s format for a run the model accepts,
+every event accepted and every state α of the model's.
+
+Supporting lemmas:
+- `one_main`: there is at most one `main`;
+- `no_main`: once `main` has gone, it does not come back;
+- `drop_main`: only `main`'s exit removes it.
+
+**Control:** `main` skipping `thread_wait` (`lean-main-skips-join`) breaks `OptArgs`. Its requests
+no longer begin with the join that `final_file` relates to the `join` step.
+
+**The process ending.** When `main` returns, Goose ends the process, and threads still running
+(monitors past their last request) stop. `halt` is that step: after it, `sys` is disabled. The
+file is fixed once `main` passes END (`final_file`), so stopping the others cannot change it.
+
+**Controls**, each of which must break `OptArgs.lean`:
+- `parse_int` accepts no `9`;
+- it skips the check for `i64::MIN`;
+- `save_trace` writes `nj` before `nw`;
+- it drops the states;
+- `main` exits 0 on bad usage.
+
 ### Reuse of Lean-Goose
 
 `larsbx/lean-goose` (read at `0a9d412`) was examined as a source of Goose semantics. It has none
@@ -1035,13 +1134,19 @@ stated semantics for the fragment. What remains is outside the model:
   So a disagreement between the translator's reading and the evaluator, on any state or step the
   15 seeds visit, fails `make proof`. Agreement with **Apalache and TLC**, which read the spec
   through its TLA+ translation, is not tested, only argued in the translator's header;
-- refinement from Goose to the model: proved for the whole program's source, the functional
-  core and the threads of `shell.goose`, with overflow and capacity checks, through the stated
-  translator and runtime model. The optimized core is proved against its translated source
-  (above), and the optimized `main` through `collect`, supervisor and monitors are proved running together; code
-  generation, gcc and the runtime stay tested (MBT, trace validation, and the Lean–Goose byte
-  equality).
-- the rest of the optimized `main`: argument parsing and the trace file need strings, `u8` and file
-  I/O in `GooseSem`;
-- the optimized source tree against `Core.lean`: `GooseSem` already covers the subset, and proving
-  `src.json ≡ Core` would retire `goose2lean.py` from the trusted base.
+- refinement from Goose to the model: proved for the tree code generation reads. That covers all
+  of `main`, its join and write, and the supervisor and monitors running together
+  (`OptFinal.safe`, `terminates`, `no_deadlock`, `ends`, `writes`). It rests on:
+  - the patch's dump and `ast2lean.py`'s printing;
+  - `GooseSem` and `GooseRt` as Goose's meaning.
+
+  Code generation, gcc and the runtime stay tested (MBT, trace validation, and the Lean–Goose byte
+  equality). Outside the formal claim: stack exhaustion and other failures outside the language.
+- **`goose2lean.py` is out of the trusted base for the compiled program.** The `OptFinal` theorems
+  above state no translated code: sizes are bounds, the end is a state of the model, and the only
+  declaration they use from `Core.lean` is the record `Core.Rec` (three integers). `Core.lean` is
+  still used *in* the proofs, as a lemma the optimized tree is shown equal to, so an error in
+  `goose2lean.py` could make them fail, but could not change what they state. `goose2lean.py` is
+  still trusted only for the earlier source-level layers (`CoreRefines`, `Shell`, `Threads`), which
+  describe the source text, not what is compiled. Proving `src.json ≡ Core` would remove even
+  that; nothing about the compiled program depends on it.

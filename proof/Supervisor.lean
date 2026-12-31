@@ -22,3 +22,6 @@ import Supervisor.GooseLift
 import Supervisor.OptSystem
 import Supervisor.OptMain
 import Supervisor.OptWhole
+import Supervisor.OptArgs
+import Supervisor.OptWire
+import Supervisor.OptFinal
